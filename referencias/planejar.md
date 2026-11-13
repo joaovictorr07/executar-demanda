@@ -121,7 +121,7 @@ No começo, numa pergunta só, ofereça as duas como opções (ele escolhe nenhu
   revisor sem pedir a cada vez: `decisao add --autoriza testes --fonte usuario --citacao "<trecho
   dele>"`. `-D` de banco, push e deploy continuam pedindo ok a cada vez.
 - **engenharia** — você decide sozinho, com justificativa, dois casos: mutante equivalente (só
-  sobrevivente do revisor) e arquivo vizinho fora do `Onde` (mesma pasta de um item dele):
+  sobrevivente do revisor) e arquivo fora do `Onde` ligado à estabilização/correção da tarefa:
   `decisao add --autoriza engenharia --fonte usuario --citacao "<trecho dele>"`. Cada decisão de
   engenharia vale uma vez, nunca serve de valor esperado, e o `fechar-onda` e o parecer as listam
   para ele rever; revogar a autorização derruba as que ainda não foram usadas.

@@ -92,10 +92,9 @@ a análise, pergunte.
 - O código precisa divergir do plano (outra tarefa, aceite que não cabe, arquivo longe do `Onde`):
   pare, mostre ao usuário, e com o ok dele ajuste o plano e aprove de novo (`validar-plano`,
   `aprovar-plano`), ou registre a decisão dele (`commit --decisao D<n>`, finalidade `fora-do-onde`).
-- **Arquivo vizinho** (na mesma pasta de um item do `Onde`): com a autorização de engenharia do
-  projeto, você decide sozinho — `decisao engenharia --para fora-do-onde --texto "<por que ele entra
-  nesta tarefa>"` e `commit --decisao D<n>`. Vale uma vez, só cobre o vizinho (arquivo de outra pasta
-  no mesmo commit pede a do usuário) e aparece no `fechar-onda` e no parecer.
+- **Arquivo fora do Onde** (necessário para a estabilização ou correção da tarefa): com a autorização de engenharia do
+  projeto (`--autoriza engenharia`), você decide — `decisao engenharia --para fora-do-onde --texto "<por que ele entra
+  nesta tarefa>"` e `commit --decisao D<n>`. Vale uma vez, exige justificativa técnica consistente e aparece no `fechar-onda` e no parecer.
 - Bug ou melhoria fora do escopo: Pendências, com dono. Não entra na onda. Achado fora dos aceites
   que a revisão traz vira `pendencia add --severidade alta|baixa`; só regressão de gravidade alta
   (quebra comportamento que um aceite já fechado garante, perda de dado, segurança, indisponibilidade)

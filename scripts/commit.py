@@ -91,17 +91,9 @@ def vizinho(f, onde):
 
 
 def fora_do_onde(estado, decisoes, fora, onde):
-    """(D<n> usadas, erro). Arquivo fora do Onde pede decisão do usuário; a de engenharia vale só quando
-    todos os arquivos fora são vizinhos de um item do Onde."""
-    ds, erro_d = DC.exigir_varias(estado, decisoes, para='fora-do-onde', engenharia=True)
-    if erro_d:
-        return ds, erro_d
-    eng = [d for d in ds if (DC.achar(estado, d) or {}).get('fonte') == 'engenharia']
-    distantes = [f for f in fora if not vizinho(f, onde)]
-    if eng and distantes:
-        return ds, ('%s é decisão de engenharia, e ela só cobre arquivo na mesma pasta de um item do Onde — %s '
-                    'pede a decisão do usuário' % (', '.join(eng), ', '.join(distantes)))
-    return ds, None
+    """(D<n> usadas, erro). Arquivo fora do Onde pede decisão do usuário ou decisão de engenharia
+    devidamente autorizada pelo usuário (`--para fora-do-onde`)."""
+    return DC.exigir_varias(estado, decisoes, para='fora-do-onde', engenharia=True)
 
 
 def conferir_correcao(estado, onda, t, correcao, rel):

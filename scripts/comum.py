@@ -57,13 +57,28 @@ RE_ACEITE = re.compile(r'\bA(%s)\.(\d+)\b' % RE_ONDA)
 # ------------------------------------------------------------------------------ ambiente
 
 def configurar_saida():
-    """Força UTF-8 em stdout/stderr para consistência entre plataformas."""
-    for fluxo in (sys.stdout, sys.stderr):
+    """Força UTF-8 em stdin/stdout/stderr para consistência entre plataformas."""
+    for fluxo in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(fluxo, 'reconfigure'):
             try:
-                fluxo.reconfigure(encoding='utf-8')
+                fluxo.reconfigure(encoding='utf-8', errors='replace')
             except (ValueError, OSError):
                 pass
+
+
+def _curar_mojibake(texto):
+    """Cura strings corrompidas por dupla decodificação (UTF-8 lido como CP1252/latin-1)."""
+    if not isinstance(texto, str):
+        return texto
+    if any(m in texto for m in ('Ã', 'Â', 'â€™', 'â€œ', 'â€', 'â€“')):
+        try:
+            return texto.encode('cp1252').decode('utf-8')
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            try:
+                return texto.encode('latin1').decode('utf-8')
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                pass
+    return texto
 
 
 def chave(texto):
@@ -537,17 +552,27 @@ def branch_atual(repo):
 
 def nao_rastreados(repo, ignorar=()):
     """Arquivos fora do git e fora do .gitignore. `ignorar`: prefixos que a sessão de mutação
-    linkou ou copiou no scratch (um symlink `node_modules` não casa com `node_modules/`)."""
+    linkou ou copiou no scratch (um symlink `node_modules` não casa com `node_modules/`), além de
+    pastas voláteis de relatórios de teste."""
     saida = git(repo, 'ls-files', '--others', '--exclude-standard', '-z', bruto=True)
     nomes = sorted(p.decode('utf-8', 'surrogateescape') for p in saida.split(b'\0') if p)
-    prefixos = [i.strip('/') for i in ignorar if i]
+    prefixos = [i.strip('/') for i in (tuple(ignorar) + EXCLUIR_PADRAO) if i]
     return [n for n in nomes if not any(n == p or n.startswith(p + '/') for p in prefixos)]
 
 
 # Caminhos que não são código e não entram na identidade: o Playwright MCP grava
 # `.playwright-mcp/` no cwd da sessão, que é o repositório (e venceria toda evidência a cada
-# roteiro). Cada repo acrescenta os seus com `configurar --ignorar-no-codigo`.
-EXCLUIR_PADRAO = ('.playwright-mcp',)
+# roteiro). Relatórios voláteis de executores de teste também são excluídos da identidade.
+# Cada repo acrescenta os seus com `configurar --ignorar-no-codigo`.
+EXCLUIR_PADRAO = (
+    '.playwright-mcp',
+    'test-results',
+    'playwright-report',
+    'coverage',
+    '.nyc_output',
+    '.pytest_cache',
+    '.coverage',
+)
 _EXCLUIR = {}  # caminho real do repo -> tupla de prefixos, registrado ao carregar o estado
 
 
@@ -941,6 +966,13 @@ def falas():
                         continue
                     if not isinstance(e, dict) or not e.get('texto'):
                         continue
+                    e['texto'] = _curar_mojibake(e['texto'])
+                    if 'resposta' in e and isinstance(e['resposta'], str):
+                        e['resposta'] = _curar_mojibake(e['resposta'])
+                    if 'notas' in e and isinstance(e['notas'], str):
+                        e['notas'] = _curar_mojibake(e['notas'])
+                    if 'pergunta' in e and isinstance(e['pergunta'], str):
+                        e['pergunta'] = _curar_mojibake(e['pergunta'])
                     if e.get('tipo') == 'prompt' and e['texto'].lstrip().startswith(NAO_E_FALA):
                         continue
                     chave_unica = (e.get('em'), e.get('texto'))
@@ -953,9 +985,11 @@ def falas():
 
 
 def chave_citacao(texto):
-    """A `chave` sem crases e aspas: a citação as perde ao ser normalizada, e a fala tem de perdê-las
+    """A `chave` sem crases, aspas e caracteres invisíveis: a citação as perde ao ser normalizada, e a fala tem de perdê-las
     igual, senão uma resposta com `código` nunca casa com a cópia literal dela."""
-    return chave(re.sub(r'[`"“”]', '', texto or ''))
+    t = _curar_mojibake(texto or '')
+    t = re.sub(r'[`"“”‘’\'\u200b\u200c\u200d\u00a0]', ' ', t)
+    return chave(t)
 
 
 def _casa_citacao(cit, entrada):

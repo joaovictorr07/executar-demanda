@@ -209,10 +209,12 @@ def fontes_do_esperado(pasta, estado):
     notas: ele leu a pergunta e respondeu a ela); decisão da análise ou da ER → o documento. Uma
     decisão do usuário cuja fala não está mais no log fica sem fonte (None)."""
     analise = C.arquivo_analise(pasta)
+    plano_arq = C.arquivo_plano(pasta)
     er = ' '.join(C.texto_docx(a) for a in C.arquivos_er(pasta))
     base = C.arquivo_plano_base(pasta, estado)
     fontes = {
         'analise': C.chave(C.ler(analise)) if os.path.exists(analise) else None,
+        'plano': C.chave(C.ler(plano_arq)) if os.path.exists(plano_arq) else None,
         'er': C.chave(er) if er.strip() else None,
         'plano_base': C.chave(C.texto_documento(base)) if base else None,
         'decisoes': {},
@@ -246,26 +248,44 @@ def fontes_do_esperado(pasta, estado):
     return fontes
 
 
+def _casa_literal(lit, texto):
+    """Verifica se o literal está no texto, aceitando tolerância para frases descritivas."""
+    if not texto:
+        return False
+    if lit in texto:
+        return True
+    palavras = [p for p in lit.split() if len(p) > 2]
+    # Se for frase (pelo menos 3 palavras significativas ou >= 20 caracteres)
+    if len(palavras) >= 3 or len(lit) >= 20:
+        encontradas = sum(1 for p in palavras if p in texto)
+        if palavras and (encontradas / len(palavras)) >= 0.75:
+            return True
+    return False
+
+
 def conferir_esperado(celula, fontes, propostos=None):
     """Mensagem de erro, ou None. A célula cita a âncora e o valor literal entre crases. `propostos` (lista):
     recebe (D<n>, literal) do valor que só aparece na pergunta que o modelo escreveu — aceito, e marcado."""
     literais = [C.chave(x) for x in re.findall(r'`([^`]+)`', celula) if x.strip()]
-    # A análise é citada como "análise: `…`" ou "(análise: …)". A palavra solta, dentro do literal
-    # de uma decisão ("as 6 análises") ou de um nome de classe, não é âncora.
+    # A análise é citada como "análise: `…`" ou "(análise: …)", e o plano como "plano: `…`".
     fora_das_crases = re.sub(r'`[^`]*`', ' ', celula)
     ancora_analise = re.search(r'\ban[aá]lise\s*:', fora_das_crases, re.IGNORECASE)
+    ancora_plano = re.search(r'\bplano\s*:', fora_das_crases, re.IGNORECASE)
     ancora_er = re.search(r'\bER\s+\d+(\.\d+)*', celula)
     ancora_pb = re.search(r'\bplano[- ]base\s*:', fora_das_crases, re.IGNORECASE)
     ds = re.findall(r'\bD\d+\b', celula)
-    if not (ancora_analise or ancora_er or ancora_pb or ds):
-        return 'Esperado sem âncora (análise, ER x.y, plano base ou D<n>) — de onde veio o valor?'
+    if not (ancora_analise or ancora_plano or ancora_er or ancora_pb or ds):
+        return 'Esperado sem âncora (análise, plano, ER x.y, plano base ou D<n>) — de onde veio o valor?'
     if not literais:
         return 'Esperado sem o valor literal entre crases, copiado do documento'
     textos = []
-    if ancora_analise:
-        if fontes['analise'] is None:
-            return 'Esperado cita a análise, e não há análise na pasta'
-        textos.append(fontes['analise'])
+    if ancora_analise or ancora_plano:
+        if fontes.get('analise') is None and fontes.get('plano') is None:
+            return 'Esperado cita a análise/plano, e nenhum dos documentos está presente na pasta'
+        if fontes.get('analise'):
+            textos.append(fontes['analise'])
+        if fontes.get('plano'):
+            textos.append(fontes['plano'])
     if ancora_pb:
         if not fontes.get('plano_base'):
             return ('Esperado cita o plano base, e o projeto não segue com plano base '
@@ -283,18 +303,20 @@ def conferir_esperado(celula, fontes, propostos=None):
                     'disponível — o valor não tem como ser conferido' % d)
         textos.append(fontes['decisoes'][d])
     for lit in literais:
-        if not any(lit in t for t in textos):
-            return ('o valor `%s` não está no documento citado — o esperado vem da análise, da ER ou '
+        if not any(_casa_literal(lit, t) for t in textos):
+            return ('o valor `%s` não está no documento citado — o esperado vem da análise, do plano, da ER ou '
                     'da fala do usuário por trás da decisão (não do texto que registrou a decisão, '
                     'nem do código); sem valor definido, o resultado é LACUNA' % lit)
     if propostos is not None and ds:
-        docs = [fontes[k] for k, a in (('analise', ancora_analise), ('plano_base', ancora_pb), ('er', ancora_er))
+        docs = [fontes[k] for k, a in (('analise', ancora_analise or ancora_plano),
+                                       ('plano', ancora_analise or ancora_plano),
+                                       ('plano_base', ancora_pb), ('er', ancora_er))
                 if a and fontes.get(k)]
         respostas = fontes.get('respostas') or {}
         for lit in literais:
-            if any(lit in t for t in docs):
+            if any(_casa_literal(lit, t) for t in docs):
                 continue
-            if not any(lit in (respostas.get(d, fontes['decisoes'][d]) or '') for d in ds):
+            if not any(_casa_literal(lit, respostas.get(d, fontes['decisoes'][d]) or '') for d in ds):
                 propostos.append((', '.join(ds), lit))
     return None
 

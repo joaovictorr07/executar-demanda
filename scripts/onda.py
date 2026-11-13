@@ -279,9 +279,14 @@ def _conferir_ids_da_consolidacao(rel, texto, estado, aceites):
             continue
         if vazio_ok and C.chave(corpo).strip('.:- *') in ('nada', 'nenhum', 'nenhuma'):
             continue
-        rel.erro('consolidação: a seção "%s" não cita nada que exista no estado (E<n>, RV<n>, M<n>, P<n>, D<n> ou '
-                 'aceite A<onda>.<k>) — diga o que foi verificado com a referência%s'
-                 % (nome, '; "nada" sozinho vale quando não há o que registrar' if vazio_ok else ''))
+        if vazio_ok:
+            rel.erro('consolidação: a seção "%s" não cita nada que exista no estado (E<n>, RV<n>, M<n>, P<n>, D<n> ou '
+                     'aceite A<onda>.<k>). Todo achado ou cenário não testado (ex: limitação de hardware/ambiente) '
+                     'deve ser rastreado: registre como pendência (`demanda.py pendencia add`) e cite o identificador P<n>; '
+                     'se nada deixou de ser verificado, use "nada"' % nome)
+        else:
+            rel.erro('consolidação: a seção "%s" não cita nada que exista no estado (E<n>, RV<n>, M<n>, P<n>, D<n> ou '
+                     'aceite A<onda>.<k>) — diga o que foi verificado com a referência' % nome)
 
 
 def bloco_aceite(p, oid):

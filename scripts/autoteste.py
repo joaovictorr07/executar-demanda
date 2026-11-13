@@ -606,7 +606,7 @@ def checar_unidades(r):
     r.registrar('revisão: nome de classe com Analise não vira âncora da análise',
                 RVS.conferir_esperado('AbstractAnaliseRentabilidadeRepository, D35: `6 análises`', fontes) is None)
     r.registrar('revisão: "análise:" sem análise na pasta continua recusado',
-                'não há análise na pasta' in (RVS.conferir_esperado('análise: `paga 90%`', fontes) or ''))
+                'nenhum dos documentos está presente na pasta' in (RVS.conferir_esperado('análise: `paga 90%`', fontes) or ''))
     import onda as OND
     # cobertura por aceite: dois aceites cujo comportamento mora na mesma linha
     def _mm(mid, aceite, linha):
@@ -1313,7 +1313,7 @@ def cenario(r, a):
     a.plano()
     os.rename(os.path.join(a.proj, 'analise-999-2026.md'), os.path.join(a.base, 'analise-guardada.md'))
     c, o = a.demanda('validar-plano', PROJ)
-    r.registrar('validar-plano: sem análise nem ER é ERRO', c == 1 and 'sem analise-999-2026.md e sem ER' in o, o)
+    r.registrar('validar-plano: sem análise nem ER é ERRO', c == 1 and 'sem analise-999-2026.md e sem documento de requisitos' in o, o)
     c, o = a.demanda('validar-plano', PROJ, '--sem-analise', 'D2')
     r.registrar('validar-plano: --sem-analise com decisão que não é do usuário é recusado', c != 0 and 'fonte analise' in o, o)
     c, o = a.demanda('validar-plano', PROJ, '--sem-analise', 'D1')
@@ -1324,7 +1324,7 @@ def cenario(r, a):
     a.escrever('plano-base-999.md', '# Plano base\n\nO desconto VIP é de 10% e o lote vai até 500 itens.\n', no_repo=False)
     c, o = a.demanda('validar-plano', PROJ, '--sem-analise', d_sa, '--plano-base', 'plano-base-999.md')
     r.registrar('validar-plano: --sem-analise com decisão do usuário e plano base vira aviso',
-                'sem analise-999-2026.md e sem ER' not in o and 'seguindo com o plano base plano-base-999.md, por %s' % d_sa in o, o)
+                'sem analise-999-2026.md e sem documento de requisitos' not in o and 'seguindo com o plano base plano-base-999.md, por %s' % d_sa in o, o)
     import revisao as RVS_
     os.environ['EXEC_DEMANDA_FALAS'] = a.env['EXEC_DEMANDA_FALAS']
     fontes_pb = {'analise': None, 'er': None, 'plano_base': 'o lote vai ate 500 itens', 'decisoes': {}}
@@ -3166,8 +3166,8 @@ def cenario_engenharia(r, b):
     b.escrever('docs/nota.md', 'fora do escopo\n')
     b.git('add', '-A')
     b.demanda('testar', PROJ, '--repo', 'api', '--classes', 'CalcTest')
-    c, o = b.demanda('commit', PROJ, '--tarefa', 'T1.1', '-m', 'Desconto: VIP e porte', '--decisao', d_viz)
-    r.registrar('engenharia: arquivo em outra pasta pede a decisão do usuário', c != 0 and 'só cobre arquivo na mesma pasta' in o
+    c, o = b.demanda('commit', PROJ, '--tarefa', 'T1.1', '-m', 'Desconto: VIP e porte')
+    r.registrar('engenharia: arquivo fora do Onde sem decisão é recusado', c != 0 and 'está fora do Onde' in o
                 and 'docs/nota.md' in o, o)
     b.git('rm', '-q', '--cached', 'docs/nota.md')
     os.remove(os.path.join(b.repo, 'docs/nota.md'))

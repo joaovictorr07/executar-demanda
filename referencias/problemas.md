@@ -47,7 +47,7 @@ mensagem não imprime. Regra geral: o que a mensagem pede como decisão, pergunt
 - **"… foi registrada para … não para …"** — cada decisão serve a uma finalidade e a um alvo.
   Registre outra para este.
 - **"não tem autorização de engenharia"** — o projeto não autorizou o modelo a decidir equivalente e
-  arquivo vizinho. Peça a decisão do usuário para este caso, ou pergunte se ele dá a autorização
+  arquivo fora do Onde. Peça a decisão do usuário para este caso, ou pergunte se ele dá a autorização
   (`decisao add --autoriza engenharia`).
 - **"… é decisão de engenharia … este gate é do usuário"** — a decisão de engenharia só vale para
   `equivalente` e `fora-do-onde`. Para qualquer outro gate, registre a do usuário, com citação.
@@ -55,9 +55,8 @@ mensagem não imprime. Regra geral: o que a mensagem pede como decisão, pergunt
   do revisor"** / **"justificativa curta demais"** — engenharia não decide outro caso, nem mutante do
   autor; e a justificativa diz por quê, porque o usuário a revê no parecer.
 - **"… (engenharia, …) já foi usada — vale uma vez"** — registre outra, com a justificativa deste caso.
-- **"… é decisão de engenharia, e ela só cobre arquivo na mesma pasta de um item do Onde"** — o arquivo
-  listado está longe do `Onde`: pede a decisão do usuário (`--para fora-do-onde`) ou o plano corrigido
-  e aprovado de novo.
+- **"… é decisão de engenharia sem autorização ativa do usuário"** — a autorização de engenharia foi revogada ou expirou:
+  pede nova autorização ou a decisão direta do usuário (`--para fora-do-onde`) ou o plano corrigido e aprovado de novo.
 - **"o valor `…` só aparece na pergunta que o modelo escreveu"** (aviso da revisão) — o usuário
   respondeu à pergunta, e o valor vale como esperado, mas o parecer o mostra na seção 6 como
   "proposto pelo agente". Se ele só aceitou a opção que você ofereceu, confirme o valor com ele.

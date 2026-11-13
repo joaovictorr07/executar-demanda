@@ -27,6 +27,9 @@ $PY = (Get-Command python).Source
 $D = 'C:\dev\skills\executar-demanda\scripts\demanda.py'
 & $PY $D <subcomando> "<pasta-da-demanda>" ...
 ```
+*Atenção à compatibilidade do PowerShell no Windows:*
+- Não use o operador `&&` para encadear comandos (no PowerShell 5.1 isso gera erro de sintaxe); use `;` ou linhas separadas.
+- Não use redirecionamentos de shell bash/cmd como `> arquivo 2>&1`; no PowerShell use `*> arquivo`, `Out-File` ou encapsule com `cmd.exe /c "..."`.
 
 **No Codex / Claude Code:**
 ```bash
@@ -81,8 +84,8 @@ de hoje vira aviso. Se uma onda histórica ainda estiver aberta, todo comando de
 
 | Quem | Decide | Como fica provado |
 |---|---|---|
-| **Usuário** | o projeto e os repositórios; as respostas aos pontos em aberto; a aprovação do plano e de cada onda nova ou mudada; o escopo (arquivo fora do `Onde` que não é vizinho, aceite retirado, teste dispensado); seguir sem análise; onda fora de ordem; tarefa sem commit; achado aceito ou fora do escopo; rodar testes; gate da tarefa dispensado; execução anulada; o caminho da onda bloqueada; pendência descartada; skill ou análise alterada no meio da onda; repositório sem suíte; push, banco e deploy | `decisao add --fonte usuario --citacao` e `aprovar-plano --citacao`: o script confere o trecho no log do hook, numa fala dita na pasta do projeto ou num repositório dele |
-| **Modelo, com autorização** | mutante equivalente; arquivo **vizinho** (mesma pasta de um item do `Onde`) fora do `Onde` | `decisao engenharia`, só com `--autoriza engenharia` do usuário vigente; cada uma vale uma vez e o parecer as lista |
+| **Usuário** | o projeto e os repositórios; as respostas aos pontos em aberto; a aprovação do plano e de cada onda nova ou mudada; ampliação ampla de escopo (aceite retirado, teste dispensado); seguir sem análise; onda fora de ordem; tarefa sem commit; achado aceito ou fora do escopo; rodar testes; gate da tarefa dispensado; execução anulada; o caminho da onda bloqueada; pendência descartada; skill ou análise alterada no meio da onda; repositório sem suíte; push, banco e deploy | `decisao add --fonte usuario --citacao` e `aprovar-plano --citacao`: o script confere o trecho no log do hook, numa fala dita na pasta do projeto ou num repositório dele |
+| **Modelo, com autorização** | mutante equivalente; arquivo fora do `Onde` (para estabilização ou correção ligada à tarefa) | `decisao engenharia`, só com `--autoriza engenharia` do usuário vigente; cada uma vale uma vez e o parecer as lista |
 | **Documento** (análise, ER) | o valor esperado de cada aceite; a origem de cada onda | âncora `(análise: ASSUNTO)` / `ER x.y` / `plano base:`. O revisor cita o literal e o script o procura no documento. Esperado ancorado em `D<n>` é procurado na fala do usuário e nos documentos que ela cita |
 | **Modelo (autor)** | como implementar; a redação do plano e da consolidação; que perguntas fazer | um commit por tarefa; nada do que ele escreve relaxa gate |
 | **Revisor (subagente)** | se cada aceite está provado; quais mutações tentar; o que **propor** ao usuário | `revisao validar`: evidência e esperado conferidos, e mutantes só da revisão vigente |
@@ -193,7 +196,7 @@ faça `git add` só do que é da tarefa; e
 
 O `commit` recusa se as classes do campo **Teste** não rodaram OK sobre o código que vai nele, se há
 alteração fora do índice dentro do `Onde`, ou se há arquivo fora do `Onde` — aí vale a decisão do usuário,
-a de engenharia (só arquivo vizinho) ou o plano corrigido e aprovado de novo.
+a de engenharia (`--para fora-do-onde`, para estabilização/correção) ou o plano corrigido e aprovado de novo.
 
 Decisão que o plano não previa: **pare**, pergunte (request_user_input, com as opções que o código sugere) e
 registre. O que aparecer fora do escopo vai para pendência; não entra de carona. **Depois da 1ª revisão,
@@ -211,7 +214,7 @@ está em `referencias/formatos.md`. Uma execução registrada por engano se anul
 
 `consolidar "<pasta-da-demanda>" N` cria ou atualiza os blocos gerados de `ONDA-N-consolidacao.md`. O resto é seu:
 abertura, decisões, **Verificado** e **Não verificado** (citando `E<n>`, `RV<n>`, `M<n>`, `P<n>`, `D<n>` ou
-`A<onda>.<k>`; "Não verificado" pode ser só "nada"), defeitos, pendências e armadilhas. Marque `[x]` no plano
+`A<onda>.<k>`; "Não verificado" pode ser só "nada" se nada deixou de ser verificado. **Atenção:** qualquer teste não realizado por limitação de ambiente ou hardware deve virar pendência formal via `pendencia add` e ter seu `P<n>` citado aqui, nunca prosa solta), defeitos, pendências e armadilhas. Marque `[x]` no plano
 os aceites entregues; isso não quebra o selo. Aceite que caiu é decisão do usuário e pede nova aprovação.
 
 ## Passo 8 — autoconferência (ondas normal e grande, antes da 1ª revisão)

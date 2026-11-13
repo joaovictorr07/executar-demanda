@@ -23,8 +23,17 @@ VEREDITOS = {'go': 'GO', 'go com condicoes': 'GO COM CONDIÇÕES', 'no-go': 'NO-
 ESTADOS_ACHADO = ('corrigido', 'nao procede', 'fora do escopo', 'aceito', 'pendente')
 
 
+def _chave_parecer(caminho):
+    nome = os.path.basename(caminho)
+    m = re.match(r'PARECER-LIBERACAO-(\d{4}-\d{2}-\d{2})(?:-(\d+))?\.md$', nome, re.IGNORECASE)
+    if m:
+        data, seq = m.group(1), int(m.group(2) or 1)
+        return (data, seq)
+    return (nome, 0)
+
+
 def _pareceres(pasta):
-    return sorted(glob.glob(os.path.join(pasta, 'PARECER-LIBERACAO-*.md')))
+    return sorted(glob.glob(os.path.join(pasta, 'PARECER-LIBERACAO-*.md')), key=_chave_parecer)
 
 
 def _base_por_repo(estado, p):
@@ -44,9 +53,12 @@ def bloco_alteracoes(estado, p):
         stat = C.git(real, 'diff', '--shortstat', base) or 'sem diferença'
         log = C.git(real, 'log', '--format=- `%h` %s', '%s..HEAD' % base)
         sujo = C.git(real, 'status', '--porcelain')
+        excluir = C.excluir_de(real)
+        linhas_sujo = [ln for ln in (sujo.splitlines() if sujo else [])
+                       if not C._excluido(ln[3:].strip(), excluir)]
         partes.append('### `%s` — `%s..%s`\n\n%s\n\n%s%s' % (
             repo, base[:9], head[:9], stat, log or '_nenhum commit_',
-            '\n\n**Não commitado:** %d arquivo(s)' % len(sujo.splitlines()) if sujo else ''))
+            '\n\n**Não commitado:** %d arquivo(s)' % len(linhas_sujo) if linhas_sujo else ''))
     return '\n\n'.join(partes) or '_nenhuma onda iniciada_'
 
 
