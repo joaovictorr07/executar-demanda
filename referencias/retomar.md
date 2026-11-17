@@ -20,6 +20,11 @@ O que o ESTADO-ATUAL, a consolidação ou a memória da conversa dizem é hipót
 - Commit feito fora de onda que uma onda nova vai levar → planeje a onda e, antes de iniciá-la,
   confira que o HEAD não é ele: o `iniciar-onda` grava o HEAD como base, e o `vincular` recusa o
   commit que é a base. Se já iniciou, `onda base --head <anterior> --decisao D<n>` (do usuário).
+- Repositório do plano sem baseline da onda → não confiar em conferência ou revisão parcial. Após aprovação
+  da alteração do plano e decisão do usuário `--para base --alvo <onda>`, use `onda incluir-repo` com a
+  baseline comprovada. O comando exige commits vinculados, árvore limpa e ausência de revisão validada; se uma revisão incompleta já começou, exige que ela tenha selado o mesmo
+  plano que já incluía o repositório. Preserva e invalida registros parciais. Produza nova autoconferência e revisão integral, sem apagar a
+  rodada anterior nem herdar seus mutantes. Se recusar, pare e apresente o motivo; não edite o estado à mão.
 - Trabalho não commitado que você não reconhece → **pare e pergunte**; não descarte.
 - Teste "verde" no texto e vencido no `reconciliar` → está vencido. Rode de novo com a autorização
   de testes do projeto (`decisao list` mostra a `--autoriza testes`); sem ela, pergunte.

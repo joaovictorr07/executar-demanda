@@ -20,8 +20,11 @@ ninguém vê errada, porque tudo passa.
   cada sobrevivente anterior reaplicado e morto sobre o código atual.
 - **Rodada de confirmação (2ª e 3ª revisão).** `mutante reconfirmar` reaplica, na sessão do revisor,
   os sobreviventes das revisões anteriores e os mortos delas que perderam a herança. Mutante novo só
-  na **linha** que a correção mexeu ou em aceite ainda sem morto válido: mutar código já aprovado é
-  recusado. O `reconfirmar` só pula o que o autor já matou quando o aceite já tem morto do revisor — o
+  na **linha** que a correção mexeu, em aceite ainda sem morto válido ou enquanto a onda está abaixo do
+  mínimo de mortos em linhas distintas: mutar código já aprovado é recusado. "Morto válido" e "mínimo"
+  são os do `fechar-onda` (`onda.avaliar_mortos`): morto pelo oráculo em aceite com teste, ou em linha
+  fora do diff da onda (salvo morto por teste da onda, para a cobertura), não prova o aceite e não
+  trava mutante novo. O `reconfirmar` só pula o que o autor já matou quando o aceite já tem morto do revisor — o
   do autor não conta para o fechamento. `revisao validar` recusa sobrevivente anterior que não foi
   reaplicado e morto sobre o código atual.
 - **Rodada mecânica (`revisao confirmar`).** O script abre a sessão do revisor sozinho, roda o
@@ -51,7 +54,9 @@ ninguém vê errada, porque tudo passa.
   `texto_linha` ou sem cópia herda só pela regra estrita. **Amostra de alarme:** o `reconfirmar`
   reaplica até 3 herdados relaxados (sha1 de revisão + mutante, determinístico); sobrevivente nela
   grava `heranca_relaxada_invalida` na onda (volta à estrita) e reaplica todos os relaxados; o
-  `revisao validar` recusa herdado relaxado sem a amostra feita na revisão.
+  `revisao validar` recusa herdado relaxado sem a amostra feita na revisão. A amostra e a exigência
+  contam pela **origem** (`reconfirma`/`reaplica` seguidos até o primeiro mutante): o morto da RV1 e a
+  reconfirmação dele na RV2 são uma mutação só, e uma reaplicação dela basta.
 
 Resultados:
 

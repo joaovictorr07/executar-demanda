@@ -413,6 +413,74 @@ def mudar_base(pasta, args):
     return 0
 
 
+def incluir_repo(pasta, args):
+    """Inclui uma baseline ausente sem apagar provas ou tornar válidos selos parciais."""
+    estado = C.carregar_estado(pasta)
+    plano = P.Plano(C.arquivo_plano(pasta))
+    o = plano.onda(args.onda)
+    eo = estado['ondas'].get(args.onda)
+    if not o or not eo or eo.get('estado') != 'em_execucao':
+        raise SystemExit('recusado: a onda precisa estar em execução')
+    erro = DC.conferir_aprovacao(pasta, estado, args.onda)
+    if erro:
+        raise SystemExit('recusado: ' + erro)
+    if args.repo not in P.repos_sem_baseline(o, eo):
+        raise SystemExit('recusado: %s não é repositório do plano sem baseline' % args.repo)
+    revisoes = RV._revisoes(estado, args.onda)
+    if any(r.get('validada_em') for r in revisoes):
+        raise SystemExit('recusado: já houve revisão validada; o escopo está congelado')
+    hash_onda = C.hash_da_onda(plano.texto, args.onda)
+    if any(r.get('hash_onda') != hash_onda for r in revisoes):
+        raise SystemExit('recusado: o plano mudou depois de iniciada a revisão; o escopo está congelado')
+    abertas = [s['id'] for s in estado.get('sessoes_mutacao', [])
+               if s['onda'] == args.onda and s.get('estado') not in ('limpa', 'invalida')]
+    if abertas:
+        raise SystemExit('recusado: sessões de mutação ainda abertas: %s' % ', '.join(abertas))
+    cfg = C.repo_cfg(estado, args.repo)
+    real = cfg['caminho']
+    if C.branch_atual(real) != cfg.get('branch'):
+        raise SystemExit('recusado: branch do repositório diverge da configurada')
+    if C.git(real, 'status', '--porcelain'):
+        raise SystemExit('recusado: repositório tem alterações não commitadas')
+    if not C.commit_existe(real, args.head):
+        raise SystemExit('recusado: commit de baseline não existe')
+    base = C.git(real, 'rev-parse', args.head)
+    head = C.git(real, 'rev-parse', 'HEAD')
+    if not C.eh_ancestral(real, base, head):
+        raise SystemExit('recusado: baseline não é ancestral do HEAD')
+    ligados = set()
+    for tid, tarefa in eo.get('tarefas', {}).items():
+        for commit in tarefa.get('commits', []):
+            if commit.get('repo') != args.repo:
+                continue
+            if tid not in o['tarefas'] or P.repo_de(o['tarefas'][tid]) != args.repo:
+                raise SystemExit('recusado: commit de %s está ligado a tarefa fora do plano/repositorio' % args.repo)
+            ligados.add(commit['hash'])
+    intervalo = set(C.git(real, 'rev-list', '%s..%s' % (base, head)).split())
+    if ligados != intervalo:
+        raise SystemExit('recusado: commits entre baseline e HEAD não coincidem com os commits ligados à onda')
+    decisao = DC.achar(estado, args.decisao)
+    if decisao and decisao.get('onda') != args.onda:
+        raise SystemExit('recusado: decisão de baseline deve ser posterior ao início da onda')
+    erro = DC.exigir(estado, args.decisao, para='base', alvo=args.onda)
+    if erro:
+        raise SystemExit('recusado: incluir baseline exige decisão do usuário — ' + erro)
+    agora = C.agora()
+    eo.setdefault('baseline', {})[args.repo] = {'head': base, 'fingerprint': None}
+    eo.setdefault('repos_incluidos', []).append({
+        'repo': args.repo, 'head': base, 'head_no_registro': head,
+        'fingerprint_no_registro': C.fingerprint(real), 'decisao': args.decisao, 'em': agora,
+    })
+    for campo in ('autoconferencias', 'revisoes'):
+        for registro in estado.get(campo, []):
+            if registro['onda'] == args.onda and args.repo not in registro.get('fingerprints', {}):
+                registro['invalidada_por_baseline'] = {'repo': args.repo, 'decisao': args.decisao, 'em': agora}
+    C.salvar_estado(pasta, estado)
+    print('baseline de %s incluída na onda %s: %s (%s); provas anteriores sem o repo foram invalidadas, '
+          'preservadas e exigem nova conferência integral' % (args.repo, args.onda, base[:9], args.decisao))
+    return 0
+
+
 SEVERIDADES = ('alta', 'baixa')
 
 
@@ -718,20 +786,34 @@ def _so_recusa_de_selecao(execucao):
 def _pulados(rel_, real, base, repo, exigidas, execucoes):
     """Skipped acima do que já estava desligado no início da onda: teste que não rodou não
     prova nada, e `assume`/`@Ignore` novo é o jeito silencioso de desligar."""
-    vistos = {}
+    vistos, maiores, ultimos = {}, {}, {}
     for e in execucoes:
         for classe, tot in (e.get('por_classe') or {}).items():
             if any(_coberto(req, {classe}) for req in exigidas):
                 vistos[classe] = max(vistos.get(classe, 0), tot.get('pulados', 0))
+                maiores[classe] = max(maiores.get(classe, 0), tot.get('run', 0))
+                ultimos[classe] = (e, tot)
     for classe, pulados in sorted(vistos.items()):
         legado = _desligados_na_base(real, base, classe)
         if pulados > legado:
-            rel_.erro('%s: %s com %d teste(s) pulado(s) sobre o código atual (no início da onda '
-                      'havia %d desligado(s)) — teste pulado não prova o aceite' % (repo, classe, pulados, legado))
+            ultima, totais = ultimos[classe]
+            completa = (ultima.get('ok') and not totais.get('falhas') and not totais.get('erros')
+                        and totais.get('pulados', 0) <= legado and totais.get('run', 0) >= maiores[classe])
+            if completa:
+                rel_.aviso('%s: %s teve %d pulado(s), superados por execução completa %s '
+                           'sobre o mesmo código; histórico preservado' %
+                           (repo, classe, pulados, ultima.get('id', '?')))
+            else:
+                rel_.erro('%s: %s com %d teste(s) pulado(s) sobre o código atual (no início da onda '
+                          'havia %d desligado(s)) — teste pulado não prova o aceite' %
+                          (repo, classe, pulados, legado))
 
 
 def _coberto(requerida, executadas):
-    return any(T.casa_classe(requerida, e) for e in executadas)
+    return any(
+        T.casa_classe(requerida, e) or (classe_de_spec(e) and T.casa_classe(requerida, classe_de_spec(e)))
+        for e in executadas
+    )
 
 
 def higiene_do_fechamento(pasta, estado, oid):
@@ -860,33 +942,47 @@ def dispensa_de_mutante(rel, pasta, estado, o, oid, args):
     return {'aceites': ok, 'decisao': did, 'revisao': ultima.get('id')}
 
 
-def conferir_mutantes(rel, estado, o, eo, oid, fps, ate=None):
-    """Gate de mutantes da onda: mínimo de mortos válidos em linhas distintas alteradas na onda, um
-    por aceite testável, nenhum sobrevivente sem equivalência decidida pelo usuário. `fps` diz sobre
-    que código os mutantes valem: o atual no `fechar`; o do fechamento quando o parecer reconfere uma
-    onda já fechada (`ate` = os HEADs do fechamento, para achar as classes de teste da onda)."""
+def aceites_testaveis(estado, o):
+    """Aceites com teste automatizado que pedem mutante: não reclassificados e com alguma tarefa num
+    repositório que tem testes automatizados."""
     com_teste = {a for a in P.aceites_com_teste(o)
                  if not o['aceites'].get(a, {}).get('reclassificado')}
-    com_teste = {a for a in com_teste if any(
+    return {a for a in com_teste if any(
         not estado['repos'].get(P.repo_de(t), {}).get('sem_testes_automatizados')
         for t in o['tarefas'].values() if a in P.lista_ids(t['campos'].get('Aceite', ''), C.RE_ACEITE))}
-    validos = [m for m in M.mutantes_validos(estado, oid, fps, ate) if m['aceite'] in o['aceites']]
+
+
+def minimo_de_mutantes(o):
+    """Mínimo de mortos válidos em linhas distintas: pelo risco, ou o da onda leve."""
+    if P.porte(o) == 'leve':
+        return MIN_LEVE  # e continua valendo um morto por aceite testável
+    return MIN_MUTANTES.get(o['risco'], 3)
+
+
+def avaliar_mortos(estado, o, eo, validos, ate=None):
+    """O que o fechamento conta dos mutantes `validos`: (mortos em linhas distintas que valem para o
+    mínimo, aceites cobertos, avisos). Fonte única do `fechar-onda` e da trava da rodada de confirmação
+    (`mutantes._conferir_rodada_confirmatoria`): a trava só recusa mutante novo onde o fechamento já
+    se dá por satisfeito — senão a onda fica sem saída pelos comandos normais."""
+    com_teste = aceites_testaveis(estado, o)
     testes_da_onda = {}
-    for r, b in eo['baseline'].items():
+    for r, b in ((eo or {}).get('baseline') or {}).items():
         if b.get('head') and r in estado['repos']:
             testes_da_onda[r] = _testes_alterados(estado['repos'][r]['caminho'], b['head'],
                                                   (ate or {}).get(r))
-    mortos = []
+    mortos, avisos = [], []
     posicoes = set()
     # a cobertura por aceite aceita morto em linha repetida: "uma linha, um mutante" vale para o mínimo;
     # dois aceites cujo comportamento mora na mesma linha não se excluem
     cobertos = set()
+    vistos = set()
     for m in validos:
-        if m['resultado'] != 'morto':
+        if m['resultado'] != 'morto' or m['id'] in vistos:
             continue
+        vistos.add(m['id'])
         if m.get('morto_por') == 'oraculo' and m['aceite'] in com_teste:
-            rel.aviso('mutante %s morreu pelo oráculo (--comando), não por teste — não prova o aceite %s, que '
-                      'tem teste automatizado' % (m['id'], m['aceite']))
+            avisos.append('mutante %s morreu pelo oráculo (--comando), não por teste — não prova o aceite %s, '
+                          'que tem teste automatizado' % (m['id'], m['aceite']))
             continue
         if m.get('no_diff_da_onda') is False and not conta_fora_do_diff(o, m, testes_da_onda):
             # para a cobertura do aceite vale o teste da onda que pegou o defeito, mesmo em linha que a
@@ -894,23 +990,36 @@ def conferir_mutantes(rel, estado, o, eo, oid, fps, ate=None):
             # para o mínimo, não
             if morto_por_teste_da_onda(m, testes_da_onda):
                 cobertos.add(m['aceite'])
-            rel.aviso('mutante %s em %s:%d, linha que a onda não alterou — não conta para o mínimo%s'
-                      % (m['id'], m['arquivo'], m['linha'],
-                         ' (numa onda Só testes, ou para aceite cujas tarefas só mexem em teste, conta '
-                         'se morreu por asserção numa classe de teste alterada na onda)'
-                         if o.get('so_testes') or aceite_so_de_testes(o, m.get('aceite')) else ''))
+            avisos.append('mutante %s em %s:%d, linha que a onda não alterou — não conta para o mínimo%s'
+                          % (m['id'], m['arquivo'], m['linha'],
+                             ' (numa onda Só testes, ou para aceite cujas tarefas só mexem em teste, conta '
+                             'se morreu por asserção numa classe de teste alterada na onda)'
+                             if o.get('so_testes') or aceite_so_de_testes(o, m.get('aceite')) else ''))
             continue
         cobertos.add(m['aceite'])
         pos = (m['repo'], m['arquivo'], m['linha'])
         if pos in posicoes:
-            rel.aviso('mutante %s repete a linha %s:%d — para o mínimo, conta uma vez por linha'
-                      % (m['id'], m['arquivo'], m['linha']))
+            avisos.append('mutante %s repete a linha %s:%d — para o mínimo, conta uma vez por linha'
+                          % (m['id'], m['arquivo'], m['linha']))
             continue
         posicoes.add(pos)
         mortos.append(m)
         if m.get('morto_por') in ('erro', 'timeout'):
-            rel.aviso('mutante %s morreu por %s, não por asserção — confira se algum teste de fato '
-                      'fixa aquele comportamento' % (m['id'], m['morto_por']))
+            avisos.append('mutante %s morreu por %s, não por asserção — confira se algum teste de fato '
+                          'fixa aquele comportamento' % (m['id'], m['morto_por']))
+    return mortos, cobertos, avisos
+
+
+def conferir_mutantes(rel, estado, o, eo, oid, fps, ate=None):
+    """Gate de mutantes da onda: mínimo de mortos válidos em linhas distintas alteradas na onda, um
+    por aceite testável, nenhum sobrevivente sem equivalência decidida pelo usuário. `fps` diz sobre
+    que código os mutantes valem: o atual no `fechar`; o do fechamento quando o parecer reconfere uma
+    onda já fechada (`ate` = os HEADs do fechamento, para achar as classes de teste da onda)."""
+    com_teste = aceites_testaveis(estado, o)
+    validos = [m for m in M.mutantes_validos(estado, oid, fps, ate) if m['aceite'] in o['aceites']]
+    mortos, cobertos, avisos = avaliar_mortos(estado, o, eo, validos, ate)
+    for aviso in avisos:
+        rel.aviso(aviso)
     pa = (eo or {}).get('pendencias_aceitas') or {}
     isentos_a, isentos_m = set(pa.get('aceites', [])), set(pa.get('mutantes', []))
     md = (eo or {}).get('mutante_dispensado') or {}
@@ -920,9 +1029,7 @@ def conferir_mutantes(rel, estado, o, eo, oid, fps, ate=None):
                       'mutante (%s) — o parecer tem de citá-lo' % (a, md.get('decisao')))
     isentos_a |= set(md.get('aceites', []))
     com_teste = {a for a in com_teste if a not in isentos_a}
-    minimo = MIN_MUTANTES.get(o['risco'], 3)
-    if P.porte(o) == 'leve':
-        minimo = MIN_LEVE  # e continua valendo um morto por aceite testável
+    minimo = minimo_de_mutantes(o)
     if com_teste:
         if len(mortos) < minimo:
             rel.erro('%d mutante(s) morto(s) válido(s); o mínimo para risco %s%s é %d'
@@ -974,6 +1081,9 @@ def fechar(pasta, args):
     erro_ap = DC.conferir_aprovacao(pasta, estado, oid)
     if erro_ap:
         rel.erro(erro_ap)
+    erro_base = P.erro_baseline(o, eo)
+    if erro_base:
+        rel.erro(erro_base)
     mudou = C.skill_mudou(eo)
     if mudou:
         # A skill congela durante a onda: o que a onda provou foi sob a skill com que começou.

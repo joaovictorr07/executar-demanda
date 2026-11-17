@@ -32,6 +32,9 @@ def _tarefa_e_repo(pasta, estado, tid):
     erro_ap = DC.conferir_aprovacao(pasta, estado, t['onda'])
     if erro_ap:
         raise SystemExit('recusado: ' + erro_ap)
+    erro_base = P.erro_baseline(p.onda(t['onda']), onda)
+    if erro_base:
+        raise SystemExit('recusado: ' + erro_base)
     repo = P.repo_de(t)
     cfg = C.repo_cfg(estado, repo)
     return p, t, onda, repo, cfg

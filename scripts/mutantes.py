@@ -80,6 +80,13 @@ def preparar(pasta, args):
     onda = args.onda or C.onda_ativa(estado)
     if not onda:
         raise SystemExit('informe --onda (nenhuma onda em execução)')
+    import plano as P
+    o = P.Plano(C.arquivo_plano(pasta)).onda(onda)
+    if not o:
+        raise SystemExit('recusado: onda não consta do plano')
+    erro_base = P.erro_baseline(o, estado.get('ondas', {}).get(onda))
+    if erro_base:
+        raise SystemExit('recusado: ' + erro_base)
     autor = getattr(args, 'autor', False)
     # O autor não cria mutante. Depois de uma revisão, abre uma sessão `pre_revisao` só para reaplicar
     # os sobreviventes dela sobre o código de agora, antes da revisão seguinte.
@@ -92,6 +99,10 @@ def preparar(pasta, args):
                          '`revisao iniciar` antes' % onda)
     pre_revisao = autor
     rv = None if autor else revs[-1]
+    exigidos = {P.repo_de(t) for t in o['tarefas'].values()} - {''}
+    if rv and (rv.get('invalidada_por_baseline') or
+               not exigidos.issubset(rv.get('fingerprints', {})) or args.repo not in rv.get('fingerprints', {})):
+        raise SystemExit('recusado: revisão não sela o repositório; inicie revisão integral válida')
     import decisoes as DC
     erro_aut = DC.exigir_autorizacao_de_testes(estado, getattr(args, 'decisao', None))
     if erro_aut:
@@ -438,7 +449,7 @@ def reaplicar(pasta, args):
     return codigo
 
 
-def _conferir_rodada_confirmatoria(estado, sessao, args, rel, alvo):
+def _conferir_rodada_confirmatoria(pasta, estado, sessao, args, rel, alvo):
     """Revisão a partir da 2ª: a rodada confirma, não reabre. Mutante novo só onde a correção mexeu, ou
     em aceite que ainda não tem morto válido. O critério é a **linha**: quase toda correção mexe no
     arquivo, e com o arquivo como unidade o alvo seguia móvel — cada revisor novo achava "uma mutação
@@ -449,6 +460,9 @@ def _conferir_rodada_confirmatoria(estado, sessao, args, rel, alvo):
     ids = [r['id'] for r in revs]
     if sessao.get('revisao') not in ids or ids.index(sessao['revisao']) == 0:
         return
+    atual = revs[ids.index(sessao['revisao'])]
+    if atual.get('integral_apos_baseline'):
+        return  # a rodada anterior incompleta não aprovou linhas para uma confirmação
     anterior = revs[ids.index(sessao['revisao']) - 1]
     retrato = (anterior.get('arquivos') or {}).get(sessao['repo'])
     if retrato is None:
@@ -469,13 +483,33 @@ def _conferir_rodada_confirmatoria(estado, sessao, args, rel, alvo):
     # os mortos que valem (herdados e de sessões limpas) e os desta revisão, mesmo em sessão aberta
     desta = [m for s_ in estado['sessoes_mutacao'] if s_.get('revisao') == sessao.get('revisao')
              and s_.get('tipo') != 'autor' and s_['estado'] != 'invalida' for m in s_.get('mutantes', [])]
-    com_morto = [m for m in mutantes_validos(estado, sessao['onda'], fps) + desta
-                 if m['resultado'] == 'morto' and m['aceite'] == args.aceite]
-    if com_morto:
-        raise SystemExit('recusado: rodada de confirmação — %s não mudou desde a %s e o aceite %s já tem morto '
-                         'válido (%s). Mutar código já aprovado reabre a revisão; aqui se confirma o que a rodada '
+    # O critério é o do fechamento (`onda.avaliar_mortos`): morto pelo oráculo ou em linha fora do diff da
+    # onda não prova o aceite, e abaixo do mínimo de linhas distintas a onda não fecha. Recusar o mutante
+    # novo nesses casos deixaria a onda sem saída pelos comandos normais.
+    import onda as OND
+    import plano as P
+    arq_plano = C.arquivo_plano(pasta)
+    o = P.Plano(arq_plano).onda(sessao['onda']) if os.path.exists(arq_plano) else None
+    if o is None:
+        return  # sem a onda no plano não há como saber o que o fechamento conta: não trava
+    eo = estado['ondas'].get(sessao['onda']) or {}
+    com_teste = OND.aceites_testaveis(estado, o)
+    candidatos = [m for m in mutantes_validos(estado, sessao['onda'], fps) + desta if m['aceite'] in o['aceites']]
+    mortos, cobertos, _avisos = OND.avaliar_mortos(estado, o, eo, candidatos)
+    minimo = OND.minimo_de_mutantes(o)
+    # Recusa se o aceite já está provado e (ou ainda há outro aceite descoberto para mutar, ou o mínimo
+    # da onda já foi cumprido). Só libera aceite já provado em linha não alterada quando todos os
+    # aceites testáveis já estão cobertos e falta cumprir o mínimo de linhas distintas.
+    if args.aceite in cobertos and (not (com_teste <= cobertos) or len(mortos) >= minimo):
+        prova = next((m for m in mortos if m['aceite'] == args.aceite), None) or \
+            next(m for m in candidatos if m['resultado'] == 'morto' and m['aceite'] == args.aceite)
+        detalhe = ('a onda tem o mínimo de mortos em linhas distintas (%d de %d)' % (len(mortos), minimo)
+                   if com_teste <= cobertos
+                   else 'ainda há aceite sem morto válido (%s)' % ', '.join(sorted(com_teste - cobertos)))
+        raise SystemExit('recusado: rodada de confirmação — %s não mudou desde a %s, o aceite %s já está provado '
+                         '(%s) e %s. Mutar código já aprovado reabre a revisão; aqui se confirma o que a rodada '
                          'anterior pediu (`mutante reconfirmar`) e se muta só o que a correção mudou'
-                         % (unidade, anterior['id'], args.aceite, com_morto[0]['id']))
+                         % (unidade, anterior['id'], args.aceite, prova['id'], detalhe))
 
 
 AMOSTRA_RELAXADA = 3
@@ -530,19 +564,41 @@ def reconfirmar(pasta, args):
             if m['aceite'] in aceites_com_morto and reaplicado_e_morto(estado, onda, m['id'], fps):
                 continue  # o autor já o reaplicou e matou sobre o código de agora, e o aceite tem morto do revisor
             alvos.append(('reaplica', m))
+    # Herança relaxada conta pela **origem** (como o `revisao validar`): o original e as reconfirmações dele
+    # são uma mutação só. O representante da origem é o original, se é morto do revisor (o `--reconfirma`
+    # o aceita); senão, o derivado mais recente — os dois reaplicam a mesma origem.
+    por_origem = {}
+    origens_feitas = set(feitos)
+    for f in feitos:
+        if f:
+            _s, mf = _mutante(estado, f)
+            if mf is not None:
+                origens_feitas.add(origem_do_mutante(estado, mf))
     for s_ in estado['sessoes_mutacao']:
         if s_['onda'] != onda or s_.get('tipo') == 'autor' or s_.get('revisao') == sessao.get('revisao'):
             continue
         if s_['repo'] != sessao['repo'] or s_['estado'] != 'limpa' or not s_.get('integridade_ok'):
             continue
         for m in s_.get('mutantes', []):
-            if m['resultado'] == 'morto' and m['id'] not in feitos \
-                    and not (m.get('reaplica') or m.get('reconfirma')):
-                tipo = tipo_heranca(estado, m, None, relaxada)
-                if tipo is None:
-                    alvos.append(('reconfirma', m))
-                elif tipo == 'relaxada':
-                    relaxados.append(m)
+            if m['resultado'] != 'morto' or m['id'] in feitos:
+                continue
+            derivado = bool(m.get('reaplica') or m.get('reconfirma'))
+            tipo = tipo_heranca(estado, m, None, relaxada)
+            if tipo is None and not derivado:
+                alvos.append(('reconfirma', m))
+            elif tipo == 'relaxada':
+                origem = origem_do_mutante(estado, m) if derivado else m['id']
+                if origem in origens_feitas:
+                    continue
+                if not derivado:
+                    por_origem[origem] = m
+                elif por_origem.get(origem) is None or por_origem[origem]['id'] != origem:
+                    s_o, orig = _mutante(estado, origem)
+                    original_serve = (orig is not None and orig['resultado'] == 'morto'
+                                      and (s_o or {}).get('tipo') != 'autor'
+                                      and orig.get('revisao') != sessao.get('revisao'))
+                    por_origem[origem] = orig if original_serve else m
+    relaxados = list(por_origem.values())
     amostra = amostra_relaxada(sessao.get('revisao') or sessao['id'], relaxados)
     if not alvos and not amostra:
         print('nada a reconfirmar na onda %s (%s): sobreviventes já reaplicados e mortos anteriores herdados'
@@ -604,7 +660,7 @@ def _aplicar(pasta, args, estado, sessao):
     alvo = os.path.join(sessao['scratch'], rel)
     if not os.path.isfile(alvo):
         raise SystemExit('arquivo não existe no scratch: %s' % rel)
-    _conferir_rodada_confirmatoria(estado, sessao, args, rel, alvo)
+    _conferir_rodada_confirmatoria(pasta, estado, sessao, args, rel, alvo)
     chave_sel = _chave_selecao(args)
     codigos_morto = {int(c) for c in (args.codigos_morto or '1').split(',')}
     timeout = args.timeout or cfg.get('timeout', 1800)
@@ -903,6 +959,8 @@ def mutantes_validos(estado, onda, fps_atuais, ate=None, relaxada=None):
     (parecer). `relaxada`: None = o que a onda manda (`relaxada_vale`)."""
     saida = []
     rv = revisao_vigente(estado, onda)
+    invalidadas = {r['id'] for r in estado.get('revisoes', [])
+                   if r.get('onda') == onda and r.get('invalidada_por_baseline')}
     if relaxada is None:
         relaxada = relaxada_vale(estado, onda)
     for s in estado['sessoes_mutacao']:
@@ -910,6 +968,8 @@ def mutantes_validos(estado, onda, fps_atuais, ate=None, relaxada=None):
             continue
         if s.get('tipo') == 'autor':
             continue
+        if s.get('revisao') in invalidadas:
+            continue  # manter histórico, sem herdar morte de revisão incompleta
         if s.get('revisao') == rv:
             if C.mesmo_fp(s['base_real']['fingerprint'], fps_atuais.get(s['repo'])):
                 saida.extend(s.get('mutantes', []))

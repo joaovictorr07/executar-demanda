@@ -229,6 +229,21 @@ def repo_de(tarefa):
     return tarefa['campos'].get('Repo', '').strip().strip('`').strip()
 
 
+def repos_sem_baseline(onda, estado_onda):
+    """Repositórios exigidos pelo plano que não têm base verificável na onda."""
+    exigidos = {repo_de(t) for t in onda['tarefas'].values()} - {''}
+    baseline = (estado_onda or {}).get('baseline') or {}
+    return sorted(r for r in exigidos if not (baseline.get(r) or {}).get('head'))
+
+
+def erro_baseline(onda, estado_onda):
+    faltam = repos_sem_baseline(onda, estado_onda)
+    if faltam:
+        return ('repositório(s) do plano sem baseline na onda: %s — registre a base por '
+                '`onda incluir-repo` antes de conferir, revisar, mutar ou commitar' % ', '.join(faltam))
+    return None
+
+
 def gate_de(tarefa):
     g = C.chave(tarefa['campos'].get('Gate', '')).split(' ')
     return g[0] if g and g[0] else ''

@@ -1006,12 +1006,35 @@ def _casa_citacao(cit, entrada):
     return bool(resposta) and resposta in cit and cit in chave_citacao(entrada['texto'])
 
 
+def _repo_principal_worktree(caminho):
+    """Se `caminho` é uma git worktree ligada, devolve a raiz do repositório principal; senão None."""
+    if not os.path.isdir(caminho) or not git_ok(caminho, 'rev-parse', '--git-dir'):
+        return None
+    saida = git(caminho, 'rev-parse', '--git-dir', '--git-common-dir', checar=False)
+    linhas = [l.strip() for l in saida.splitlines() if l.strip()]
+    if len(linhas) != 2:
+        return None
+    git_dir = os.path.normcase(os.path.abspath(os.path.join(caminho, linhas[0])))
+    common_dir = os.path.abspath(os.path.join(caminho, linhas[1]))
+    if git_dir == os.path.normcase(common_dir):
+        return None
+    if os.path.basename(common_dir) == '.git':
+        return os.path.dirname(common_dir)
+    return None
+
+
 def locais_do_projeto(pasta, estado):
-    """Onde uma fala sobre este projeto pode ter sido dita: a pasta dele e os repositórios."""
+    """Onde uma fala sobre este projeto pode ter sido dita: a pasta dele, os repositórios
+    e, quando um repositório é uma git worktree ligada, o repositório Git principal dele."""
     locais = [os.path.abspath(pasta)]
     for cfg in (estado or {}).get('repos', {}).values():
         if cfg.get('caminho'):
-            locais.append(os.path.abspath(cfg['caminho']))
+            cam = os.path.abspath(cfg['caminho'])
+            if cam not in locais:
+                locais.append(cam)
+            principal = _repo_principal_worktree(cam)
+            if principal and principal not in locais:
+                locais.append(principal)
     return locais
 
 

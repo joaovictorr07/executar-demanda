@@ -409,6 +409,57 @@ class AdaptacaoWindows(unittest.TestCase):
             OND._conferir_ids_da_consolidacao(rel_ok, texto_ok, estado, ['A1.1'])
             self.assertEqual(len(rel_ok.erros), 0)
 
+    def test_locais_do_projeto_inclui_repo_principal_da_worktree(self):
+        principal = self.pasta / 'repo-principal'
+        principal.mkdir()
+        for args in [('init', '-q'), ('config', 'user.name', 'Tester'),
+                     ('config', 'user.email', 't@example.invalid'),
+                     ('config', 'core.hooksPath', os.devnull),
+                     ('commit', '--allow-empty', '-qm', 'Inicio')]:
+            C.git(str(principal), *args)
+
+        wt = self.pasta / 'worktree-demanda'
+        C.git(str(principal), 'worktree', 'add', '-b', 'demanda', str(wt), 'HEAD')
+        try:
+            demanda_dir = self.pasta / 'demanda'
+            demanda_dir.mkdir()
+            outro_dir = self.pasta / 'outro-projeto'
+            outro_dir.mkdir()
+
+            estado_wt = {'repos': {'api': {'caminho': str(wt)}}}
+            locais_wt = [os.path.normcase(l) for l in C.locais_do_projeto(str(demanda_dir), estado_wt)]
+            self.assertIn(os.path.normcase(str(demanda_dir)), locais_wt)
+            self.assertIn(os.path.normcase(str(wt)), locais_wt)
+            self.assertIn(os.path.normcase(str(principal)), locais_wt)
+            self.assertNotIn(os.path.normcase(str(outro_dir)), locais_wt)
+
+            estado_normal = {'repos': {'api': {'caminho': str(principal)}}}
+            locais_normal = [os.path.normcase(l) for l in C.locais_do_projeto(str(demanda_dir), estado_normal)]
+            self.assertEqual(len(locais_normal), 2)
+
+            fala_principal = {
+                'em': '2026-11-15T10:28:43-03:00',
+                'cwd': str(principal),
+                'tipo': 'prompt',
+                'texto': 'Autorizo rodar na worktree isolada.'
+            }
+            fala_alheia = {
+                'em': '2026-11-15T10:28:44-03:00',
+                'cwd': str(outro_dir),
+                'tipo': 'prompt',
+                'texto': 'Decisao de outro repositorio.'
+            }
+            with patch.object(C, 'falas', return_value=[fala_principal, fala_alheia]):
+                _, err_ok = C.citacao_do_usuario('Autorizo rodar na worktree isolada.',
+                                                 locais=C.locais_do_projeto(str(demanda_dir), estado_wt))
+                _, err_fora = C.citacao_do_usuario('Decisao de outro repositorio.',
+                                                   locais=C.locais_do_projeto(str(demanda_dir), estado_wt))
+                self.assertIsNone(err_ok)
+                self.assertIsNotNone(err_fora)
+                self.assertIn('fora deste projeto', err_fora)
+        finally:
+            C.git(str(principal), 'worktree', 'remove', '--force', str(wt), checar=False)
+
 
 if __name__ == '__main__':
     C.configurar_saida()

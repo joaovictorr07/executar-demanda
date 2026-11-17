@@ -104,6 +104,8 @@ mensagem não imprime. Regra geral: o que a mensagem pede como decisão, pergunt
 - **"commit agora é correção de lacuna — `--correcao RV<k>`"** — a onda já foi revisada.
 - **"rodada de confirmação — … não mudou desde a RV<k>"** — mutar código já aprovado reabre a
   revisão (vale a linha, não o arquivo). Rode `mutante reconfirmar` e mute só o que a correção mudou.
+  A recusa só sai quando o aceite já está provado pelo critério do `fechar-onda` e a onda tem o mínimo
+  de mortos em linhas distintas; a mensagem cita o mutante que prova o aceite e o placar do mínimo.
 - **"esta seria a 2ª/3ª revisão … não reaplicou e matou"** — sessão `mutante preparar --autor` +
   `mutante reaplicar` dos sobreviventes listados, `mutante limpar`; sem autoconferência.
 - **"a rodada não pode ser mecânica — …"** — o `revisao confirmar` lista os motivos (lacuna de outra

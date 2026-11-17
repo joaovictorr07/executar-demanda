@@ -184,6 +184,15 @@ ajuste, valide e pergunte de novo. A saída diz quais ondas a aprovação cobre.
 ponto em aberto ligado à origem dela, se a anterior está aberta (salvo `--fora-de-ordem D<n>`) ou se o
 repositório está fora da branch. Mostra as lições confirmadas: aplique-as.
 
+**Repositório acrescentado à onda aberta.** Após aprovar a alteração do plano, uma baseline ausente
+bloqueia commit, autoconferência, revisão, mutação e fechamento. Registre decisão do usuário
+`--para base --alvo N` e use `onda incluir-repo "<pasta-da-demanda>" N --repo <repo> --head <base> --decisao D<n>`.
+O comando exige árvore limpa, branch correta e todos os commits desde a base vinculados à onda; não altera
+uma baseline existente nem aceita inclusão após revisão validada. Se uma revisão não validada já havia
+começado, o repositório deve constar do mesmo plano que ela selou; inclusão de escopo posterior à revisão
+é recusada. Conferência ou revisão parcial ficam invalidadas e preservadas. Faça nova autoconferência e revisão integral de todos os repositórios;
+a rodada anterior continua no histórico e no limite de três. Não herde mutantes da revisão invalidada.
+
 ## Passo 5 — tarefas
 
 Leia `referencias/executar-onda.md`. Por tarefa: diga os arquivos, a abordagem e como verificar; implemente;
@@ -210,6 +219,12 @@ execução. Não diga "os testes passam" sem um `E<n>` OK. `testar --build` cobr
 está em `referencias/formatos.md`. Uma execução registrada por engano se anula com
 `execucao anular --id E<n> --decisao D<n>`. `--intencao vermelho-esperado|verde|regressao` é só registro.
 
+Pulados condicionais de uma execução anterior não substituem a prova. Uma execução posterior
+fresca e aprovada da mesma classe pode completar essa prova se executar pelo menos a maior
+quantidade de casos já observada, sem exceder os pulados legados. O fechamento preserva o histórico
+e emite aviso da supersessão; execução parcial, falha, outro fingerprint ou novo pulo posterior
+continuam recusados. As verificações de testes removidos/desligados não mudam.
+
 ## Passo 7 — consolidar
 
 `consolidar "<pasta-da-demanda>" N` cria ou atualiza os blocos gerados de `ONDA-N-consolidacao.md`. O resto é seu:
@@ -227,10 +242,13 @@ Antes de chamar o revisor, confira você mesmo a tabela de aceites que ele vai c
 & $PY $D autoconferencia validar "<pasta-da-demanda>" N
 ```
 
-Só passa com todo aceite OK, esperado e evidência conferidos. O autor **não muta**: quem escolhe o mutante é o
+Só passa com todo aceite OK, esperado e evidência conferidos. Para cada aceite OK, cite uma asserção
+de cada repositório com tarefa automatizada vinculada, salvo os configurados sem testes automatizados.
+O script confere referências, trechos e marcadores usuais de asserção, mas a suficiência da asserção exige julgamento.
+Se uma asserção for fluente ou ocupar várias linhas, cite o trecho com seu marcador. O autor **não muta**: quem escolhe o mutante é o
 revisor. O que não passa vira teste antes da revisão, ou pergunta ao usuário se a análise não define o valor.
 
-**Da 2ª revisão em diante** não há autoconferência. No lugar dela, você reaplica e mata cada sobrevivente da
+**Da 2ª revisão em diante**, salvo revisão integral após inclusão de baseline, não há autoconferência. No lugar dela, você reaplica e mata cada sobrevivente da
 revisão anterior sobre o código de agora (`mutante preparar --autor`, `mutante reaplicar`, `mutante
 limpar`), e o `revisao iniciar` recusa listando o que falta. A rodada mecânica do Passo 9 dispensa isso.
 Antes de levar ao usuário o valor de um teste para matar um sobrevivente, rode o caso com o mutante aplicado:
@@ -244,6 +262,8 @@ lance **um subagente novo** (`invoke_subagent` com `TypeName: "self"` e `Role: "
 O subagente lê o código, roda os mutantes (`referencias/mutantes.md`), escreve `revisao-onda-N.md` e devolve o
 veredito e as lacunas. Não mande a ele o seu raciocínio de implementação. Use o modelo padrão na 1ª revisão;
 em onda leve e nas rodadas de confirmação com subagente, use o modelo herdado da sessão e o prompt incremental.
+O revisor só executa `revisao validar` após concluir a investigação e conferir as fontes pertinentes;
+uma validação não é prévia nem ensaio. Não retifique revisão finalizada: preserve o registro e comunique o erro.
 
 Toda lacuna ranqueada começa por uma classe: `teste-fraco`, `especificacao`, `defeito`,
 `pendencia-nao-bloqueante` ou `equivalente-candidato`.
@@ -261,8 +281,9 @@ dado, abre falha de segurança ou deixa o sistema indisponível; o resto é baix
 
 **Rodada de confirmação.** A 2ª e a 3ª revisão confirmam, não reabrem. O revisor roda primeiro `mutante
 reconfirmar`, que reaplica os sobreviventes e os mortos que perderam a herança e tira a amostra de alarme da
-herança relaxada. Mutante novo só entra em **linha** alterada desde a revisão anterior ou em aceite ainda sem
-morto válido; o script recusa mutar código já aprovado.
+herança relaxada. Mutante novo só entra em **linha** alterada desde a revisão anterior, em aceite ainda sem
+morto válido (pelo critério do `fechar-onda`) ou com a onda abaixo do mínimo de mortos em linhas distintas; o
+script recusa mutar código já aprovado.
 
 **Rodada mecânica (`revisao confirmar "<pasta-da-demanda>" N`).** Use-a quando a revisão anterior reprovou só por
 `teste-fraco`, `equivalente-candidato` ou `pendencia-nao-bloqueante`, com todo aceite OK e as pendências

@@ -35,6 +35,9 @@ testes realmente o protegem. Sem evidência, conta zero.
 - Mutação só pelo `demanda.py mutante` — nunca no repositório real, nunca com `git stash`.
 - Não rode a suíte inteira. Rode só as classes que provam o aceite que você está testando.
 - Não suponha: o que não conseguir provar é LACUNA.
+- `revisao validar` finaliza a rodada e pode bloquear a onda. Nunca o use para testar um parecer
+  provisório: conclua primeiro a investigação, as mutações e a leitura das fontes pertinentes.
+  Não retifique uma revisão finalizada; preserve o registro e informe o orquestrador sobre erro descoberto depois.
 - **O valor esperado sai do documento, nunca do código.** Se a análise, a ER ou uma decisão
   não define o valor, o resultado é LACUNA ("valor não definido na análise") — e é pergunta
   para o usuário, não conclusão sua.
@@ -45,6 +48,8 @@ testes realmente o protegem. Sem evidência, conta zero.
    prova. Preencha a linha da tabela com:
    - Evidência: `repo:caminho:linha` da asserção (arquivo de **teste**, quando o aceite tem teste
      automatizado) ou `evidencia:<arquivo>` para roteiro/print na pasta do projeto;
+     para resultado `OK`, cite uma asserção de cada repositório que tenha tarefa automatizada
+     vinculada ao aceite, salvo os configurados sem testes automatizados;
    - Trecho: o texto literal daquela linha, entre crases — o script confere que está lá;
    - Esperado: a âncora e o valor literal, copiado do documento, entre crases — `análise:
      \`paga 90% do valor\``, `ER 2.3.1: \`Período máximo de 31 dias\``, `D4: \`31 dias\``. O
@@ -106,7 +111,13 @@ testes realmente o protegem. Sem evidência, conta zero.
    e `pendencia-nao-bloqueante` pode ter a confirmação mecânica, sem subagente. Classifique pelo que
    falta de fato, não para facilitar a rodada seguinte.
 6. **Limites desta revisão**: o que você não cobriu (tela não vista, banco não usado, etc.).
-7. Rode `& $PY $D revisao validar "<pasta-da-demanda>" <N>` e corrija o **seu** arquivo até dar 0 erro.
+7. **Antes de finalizar**, confira cada afirmação e lacuna contra a análise, as decisões, os documentos
+   e as evidências pertinentes, inclusive os documentos referenciados pela análise e as provas em outros
+   repositórios quando o aceite as exigir. Conclua as verificações e registre seus limites. Enquanto
+   houver investigação necessária em andamento, mantenha a revisão aberta e informe o orquestrador;
+   não registre veredito provisório com `revisao validar`.
+8. Com a revisão concluída e o veredito definitivo, rode `& $PY $D revisao validar "<pasta-da-demanda>" <N>`.
+   Se o comando apontar erros de formato ou evidência e não registrar a revisão, corrija o arquivo e valide.
 
 **Devolva** (e só isto):
 
@@ -121,6 +132,13 @@ Fora dos aceites:
 ```
 
 ---
+
+## Revisão integral após baseline incorporada
+
+Quando `revisao iniciar` informar que a revisão anterior foi invalidada por baseline incompleta, lance um
+subagente novo com o prompt completo acima, mesmo que seja a 2ª ou 3ª rodada. Leia todos os repositórios e
+aceites; não use o prompt incremental nem herde mutantes da revisão invalidada. A rodada anterior permanece
+no histórico e na contagem do teto. O script exige nova autoconferência sobre a baseline completa.
 
 ## Rodada de confirmação (2ª e 3ª revisão da onda)
 
@@ -148,8 +166,9 @@ já foi aprovado:
      Sobrevivente que segue vivo é lacuna; sobrevivente na amostra invalida a herança relaxada.
   2. Valem como "herdado de RV<n>" os mortos cujo arquivo e testes não mudaram, e os de herança
      relaxada (a linha mutada igual e o teste que só ganhou linhas).
-  3. Mutante novo só em **linha** que a correção alterou, ou em aceite ainda sem morto válido — o
-     script recusa mutar código já aprovado.
+  3. Mutante novo só em **linha** que a correção alterou, em aceite ainda sem morto válido (pelo
+     critério do `fechar-onda`) ou enquanto a onda está abaixo do mínimo de mortos em linhas
+     distintas — o script recusa mutar código já aprovado.
 - "Qualidade e riscos fora dos aceites": só o diff. Não repita achado da revisão anterior que já
   virou pendência; diga que leu.
 ```

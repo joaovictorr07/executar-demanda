@@ -322,6 +322,13 @@ def construir():
     x.add_argument('--head', required=True, metavar='COMMIT')
     x.add_argument('--decisao', required=True, metavar='D<n>')
 
+    x = os_.add_parser('incluir-repo', help='registra com decisão a baseline de repositório acrescentado à onda')
+    _proj(x)
+    x.add_argument('onda')
+    x.add_argument('--repo', required=True)
+    x.add_argument('--head', required=True, metavar='COMMIT')
+    x.add_argument('--decisao', required=True, metavar='D<n>')
+
     s = sp.add_parser('defeito', help='defeito achado pelo processo ou escapado depois da liberação (alimenta as métricas)')
     ds_ = s.add_subparsers(dest='acao', required=True)
     x = ds_.add_parser('add')
@@ -582,7 +589,8 @@ def _despachar(pasta, args):
                     'confirmar': revisao.confirmar}[args.acao](pasta, args)
         if args.cmd == 'onda':
             import onda
-            return onda.mudar_base(pasta, args) if args.acao == 'base' else onda.desbloquear(pasta, args)
+            return {'base': onda.mudar_base, 'incluir-repo': onda.incluir_repo,
+                    'desbloquear': onda.desbloquear}[args.acao](pasta, args)
         if args.cmd == 'pendencia':
             import onda
             return onda.pendencia(pasta, args)

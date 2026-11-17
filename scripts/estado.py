@@ -100,6 +100,9 @@ def reconciliar(pasta, args):
         p = P.Plano(C.arquivo_plano(pasta))
         o = p.onda(ativa)
         if o:
+            erro_base = P.erro_baseline(o, eo)
+            if erro_base:
+                rel.erro(erro_base)
             feitas = [t for t in o['ordem_tarefas'] if eo.get('tarefas', {}).get(t, {}).get('commits')
                       or eo.get('tarefas', {}).get(t, {}).get('sem_commit')]
             pendentes = [t for t in o['ordem_tarefas'] if t not in feitas]
@@ -144,7 +147,9 @@ def _situacao_onda(estado, o, fps, pasta=None):
     partes.append('mutantes: %d mortos de %d' % (len([m for m in validos if m['resultado'] == 'morto']), len(validos)))
     revs = [r for r in estado['revisoes'] if r['onda'] == o['id']]
     vazia = RV.nao_preenchida(pasta, o['id']) if (pasta and revs) else None
+    invalida = revs and revs[-1].get('invalidada_por_baseline')
     partes.append('revisão: %s' % (('revisão %s não preenchida' % vazia) if vazia
+                                   else '%s invalidada por baseline' % revs[-1]['id'] if invalida
                                    else revs[-1]['id'] if revs else 'não iniciada'))
     return '🟡 Em execução — ' + '; '.join(partes)
 

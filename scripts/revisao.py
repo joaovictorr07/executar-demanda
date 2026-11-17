@@ -161,6 +161,9 @@ def iniciar_autoconferencia(pasta, args):
     erro_ap = DC.conferir_aprovacao(pasta, estado, args.onda)
     if erro_ap:
         raise SystemExit('recusado: ' + erro_ap)
+    erro_base = P.erro_baseline(o, eo)
+    if erro_base:
+        raise SystemExit('recusado: ' + erro_base)
     arq = C.arquivo_autoconferencia(pasta, args.onda)
     if os.path.exists(arq):
         # Nunca sobrescreve uma autoconferência preenchida: vai para o histórico, como a revisão.
@@ -372,7 +375,7 @@ valor importa, teste que passaria com implementação errada — ou "nenhuma", d
 """
 
 
-def _abrir_revisao(pasta, estado, o, eo, onda, anteriores, tipo=None):
+def _abrir_revisao(pasta, estado, o, eo, onda, anteriores, tipo=None, integral_apos_baseline=False):
     """Grava o registro da revisão nova (fingerprints, hash do plano, aceites, retrato dos arquivos e os
     blobs de produção) e preserva o arquivo da anterior no histórico. Devolve (reg, arq, commits, fps, repos)."""
     arq = C.arquivo_revisao(pasta, onda)
@@ -399,6 +402,8 @@ def _abrir_revisao(pasta, estado, o, eo, onda, anteriores, tipo=None):
            # o que cada arquivo da onda era no início desta revisão: a rodada seguinte só muta o que mudou
            'arquivos': {r: C.blobs_alterados(estado['repos'][r]['caminho'], eo['baseline'][r]['head'])
                         for r in repos}}
+    if integral_apos_baseline:
+        reg['integral_apos_baseline'] = True
     # O conteúdo dos arquivos de produção da onda, como estão agora: a rodada seguinte compara por linha.
     for r, retrato in reg['arquivos'].items():
         for rel_, sha in retrato.items():
@@ -420,6 +425,9 @@ def iniciar(pasta, args):
     erro_ap = DC.conferir_aprovacao(pasta, estado, args.onda)
     if erro_ap:
         raise SystemExit('recusado: ' + erro_ap)
+    erro_base = P.erro_baseline(o, eo)
+    if erro_base:
+        raise SystemExit('recusado: ' + erro_base)
     anteriores = _revisoes(estado, args.onda)
     if len(anteriores) >= 3:
         # Teto duro: a 3ª reprovada bloqueia a onda; o caminho é escolha do usuário, nunca uma 4ª igual.
@@ -431,6 +439,7 @@ def iniciar(pasta, args):
     # Onda leve dispensa. A autoconferência é só antes da 1ª revisão; da 2ª em diante, no lugar dela, o
     # autor reaplica e mata cada sobrevivente das revisões anteriores sobre o código de agora.
     leve = P.porte(o) == 'leve'
+    integral_apos_baseline = bool(anteriores and anteriores[-1].get('invalidada_por_baseline'))
     if anteriores:
         fps_agora = C.fingerprints(estado)
         faltam = [m for m in M.sobreviventes_pendentes(estado, args.onda)
@@ -443,7 +452,8 @@ def iniciar(pasta, args):
                 '(mutante novo é do revisor; equivalente é decisão do usuário)'
                 % (len(anteriores) + 1, args.onda,
                    '; '.join('%s (%s:%d, %s)' % (m['id'], m['arquivo'], m['linha'], m['aceite']) for m in faltam)))
-        rel_ac = C.Relatorio()
+        rel_ac, _ = validar(pasta, args.onda, estado=estado, plano=p, modo='autoconferencia') \
+            if integral_apos_baseline else (C.Relatorio(), None)
     else:
         rel_ac, _ = (C.Relatorio(), None) if leve else validar(pasta, args.onda, estado=estado, plano=p, modo='autoconferencia')
     if rel_ac.erros:
@@ -452,7 +462,10 @@ def iniciar(pasta, args):
         raise SystemExit('recusado: sem autoconferência válida sobre o código atual não há revisão '
                          '(`autoconferencia iniciar`, preencha a tabela de aceites e as asserções rasas, '
                          '`autoconferencia validar`)')
-    reg, arq, commits, fps, repos = _abrir_revisao(pasta, estado, o, eo, args.onda, anteriores)
+    reg, arq, commits, fps, repos = _abrir_revisao(
+        pasta, estado, o, eo, args.onda, anteriores, integral_apos_baseline=integral_apos_baseline)
+    if integral_apos_baseline:
+        print('revisão integral obrigatória: a rodada anterior foi invalidada por baseline incompleta')
     rid = reg['id']
     linhas = _linhas_aceite(o, args.onda)
     C.gravar(arq, ESQUELETO.format(
@@ -494,6 +507,14 @@ def trecho_tautologico(trecho):
     return any(rx.search(trecho or '') for rx in RE_TAUTOLOGIA)
 
 
+def trecho_com_marcador_assertivo(trecho):
+    """Reconhece marcadores usuais de asserção; não determina seu significado."""
+    linhas = (linha.strip() for linha in trecho.splitlines())
+    codigo = '\n'.join(linha for linha in linhas
+                       if linha and not linha.startswith(('#', '//', '/*', '*', '--')))
+    return bool(re.search(r'\b(?:assert\w*|expect|verify\w*|andExpect)\s*\(|\bassert\s+\S', codigo, re.I))
+
+
 def _onde_esta(caminho, trecho, linha):
     """Texto para a recusa do trecho: o que há nas linhas citadas e onde o trecho de fato está."""
     try:
@@ -527,6 +548,15 @@ def validar(pasta, oid, estado=None, plano=None, fps=None, modo='revisao'):
                  % ('autoconferência' if auto else 'revisão', oid, modo))
         return rel, None
     reg = regs[-1]
+    eo = estado.get('ondas', {}).get(oid, {})
+    erro_base = P.erro_baseline(o, eo)
+    if erro_base:
+        rel.erro(erro_base)
+    exigidos = {P.repo_de(t) for t in o['tarefas'].values()} - {''}
+    faltam_selos = sorted(exigidos - set(reg.get('fingerprints', {})))
+    if faltam_selos or reg.get('invalidada_por_baseline'):
+        rel.erro('%s não cobre a baseline completa (%s) — inicie nova conferência integral'
+                 % (reg['id'], ', '.join(faltam_selos) or 'prova invalidada'))
     if fps is None:
         fps = C.fingerprints(estado)
     texto = C.ler(arq)
@@ -600,6 +630,7 @@ def validar(pasta, oid, estado=None, plano=None, fps=None, modo='revisao'):
             continue
         trechos = re.findall(r'`([^`]+)`', trecho_cel)
         aponta_teste = False
+        repos_com_teste = set()
         for i, r in enumerate(refs):
             repo, caminho, linha = r.group('repo'), r.group('caminho'), int(r.group('linha'))
             cfg = estado['repos'].get(repo)
@@ -620,6 +651,9 @@ def validar(pasta, oid, estado=None, plano=None, fps=None, modo='revisao'):
             if not achou:
                 rel.erro('%s: o trecho citado não está em %s (nem nas 3 linhas seguintes)%s'
                          % (aid, r.group(0), _onde_esta(absoluto, candidatos[0], linha)))
+            if (achou and M._eh_teste(caminho)
+                    and any(trecho_com_marcador_assertivo(t) and not trecho_tautologico(t) for t in achou)):
+                repos_com_teste.add(repo)
             for t_ in achou:
                 if M._eh_teste(caminho) and trecho_tautologico(t_):
                     rel.erro('%s: o trecho de %s é uma asserção tautológica (%s) — passa com qualquer implementação, '
@@ -629,6 +663,15 @@ def validar(pasta, oid, estado=None, plano=None, fps=None, modo='revisao'):
                 rel.erro('%s: evidência %s não existe na pasta do projeto' % (aid, e.group('caminho')))
         if aid in com_teste and not aponta_teste:
             rel.erro('%s tem teste automatizado: a evidência tem de apontar a asserção num arquivo de teste' % aid)
+        if resultado == 'OK':
+            exigidos_repo = {P.repo_de(t) for t in o['tarefas'].values()
+                              if P.teste_automatizado(t)
+                              and aid in P.lista_ids(t['campos'].get('Aceite', ''), C.RE_ACEITE)
+                              and not estado['repos'].get(P.repo_de(t), {}).get('sem_testes_automatizados')}
+            ausentes = sorted(exigidos_repo - repos_com_teste)
+            if ausentes:
+                rel.erro('%s: falta evidência de teste para repositório(s) do aceite: %s'
+                         % (aid, ', '.join(ausentes)))
 
     secoes = [('Asserções rasas', r'^asser')]
     if not auto:
@@ -688,14 +731,21 @@ def validar(pasta, oid, estado=None, plano=None, fps=None, modo='revisao'):
         # sem ela, mutante morto contra um código que já mudou entraria na conta sem nunca ser reaplicado.
         relaxados = [m for m in validos if m.get('heranca') == 'relaxada']
         if relaxados:
-            ids_relaxados = {m['id'] for m in relaxados}
+            origens, exigidos = exigencia_amostra(estado, relaxados)
             reaplicados = amostra_reaplicada(estado, validos, relaxados)
-            exigidos = min(M.AMOSTRA_RELAXADA, len(relaxados))
             if len(reaplicados) < exigidos:
-                rel.erro('%d mutante(s) herdado(s) por herança relaxada (%s) e só %d reaplicado(s) nesta revisão '
-                         '— a amostra de alarme pede %d: `mutante reconfirmar` na sessão desta revisão'
-                         % (len(relaxados), ', '.join(sorted(ids_relaxados)[:5]), len(reaplicados), exigidos))
+                rel.erro('%d mutação(ões) herdada(s) por herança relaxada (origens %s) e só %d reaplicada(s) nesta '
+                         'revisão — a amostra de alarme pede %d: `mutante reconfirmar` na sessão desta revisão'
+                         % (len(origens), ', '.join(sorted(origens)[:5]), len(reaplicados), exigidos))
     return rel, veredito
+
+
+def exigencia_amostra(estado, relaxados):
+    """(origens dos relaxados, quantas a amostra de alarme exige). Conta pela origem, como
+    `amostra_reaplicada` e `mutante reconfirmar`: o morto da RV2 que reconfirma o da RV1 e o próprio
+    da RV1 são uma mutação só — contados à parte, exigiriam duas reaplicações de uma única mutação."""
+    origens = {M.origem_do_mutante(estado, m) for m in relaxados}
+    return origens, min(M.AMOSTRA_RELAXADA, len(origens))
 
 
 def amostra_reaplicada(estado, validos, relaxados):

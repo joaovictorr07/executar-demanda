@@ -284,6 +284,12 @@ def validar(pasta, args):
             if eo.get('estado') != 'fechada':
                 rel.erro('onda %s não está fechada' % o['id'])
                 continue
+            erro_base = P.erro_baseline(o, eo)
+            if erro_base:
+                if C.historica(eo):
+                    rel.aviso('onda %s histórica: %s' % (o['id'], erro_base))
+                else:
+                    rel.erro('onda %s: %s' % (o['id'], erro_base))
             md = eo.get('mutante_dispensado') or {}
             for item in md.get('aceites', []):
                 if not re.search(r'\b%s\b' % re.escape(item), citado):

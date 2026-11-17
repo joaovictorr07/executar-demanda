@@ -458,10 +458,62 @@ def checar_unidades(r):
                 RV_.amostra_reaplicada(est_m, [m7, m8], [m7]) == {'M7'}, '')
     r.registrar('amostra relaxada: sobrevivente, herdado e mutação de outra origem não contam',
                 RV_.amostra_reaplicada(est_m, [m2, m5, m6, m8], [m2]) == set(), '')
+    # o original relaxado e a reconfirmação dele (também relaxada) são uma mutação só: exige 1, não 2
+    m9 = {'id': 'M9', 'resultado': 'morto', 'reconfirma': 'M7', 'heranca': 'relaxada', 'herdado_de': 'RV3'}
+    est_m['sessoes_mutacao'].append({'mutantes': [m9]})
+    r.registrar('amostra relaxada: a exigência conta pela origem (original + reconfirmação dele = 1)',
+                RV_.exigencia_amostra(est_m, [m7, m9]) == ({'M7'}, 1)
+                and RV_.exigencia_amostra(est_m, [m2, m7, m9]) == ({'M1', 'M7'}, 2)
+                and len(RV_.amostra_reaplicada(est_m, [m7, m9, m8], [m7, m9])) >= RV_.exigencia_amostra(est_m, [m7, m9])[1],
+                '')
     ciclo = {'sessoes_mutacao': [{'mutantes': [{'id': 'X1', 'reconfirma': 'X2'}, {'id': 'X2', 'reconfirma': 'X1'}]}]}
     r.registrar('amostra relaxada: um ciclo de reaplicações não trava a busca da origem',
                 M_.origem_do_mutante(ciclo, ciclo['sessoes_mutacao'][0]['mutantes'][0]) in {'X1', 'X2'}, '')
     import onda as O_
+    # o critério do fechamento, compartilhado com a trava da rodada de confirmação: morto em linha fora
+    # do diff da onda não cobre o aceite nem conta para o mínimo; linha repetida cobre e conta uma vez
+    _o_fake = {'aceites': {'A1.1': {}, 'A1.2': {}}, 'tarefas': {}, 'risco': 'normal', 'ordem_tarefas': ['T1.1']}
+    _vm = [{'id': 'X1', 'aceite': 'A1.1', 'resultado': 'morto', 'morto_por': 'falha', 'repo': 'api', 'arquivo': 'a', 'linha': 1},
+           {'id': 'X2', 'aceite': 'A1.1', 'resultado': 'morto', 'morto_por': 'falha', 'repo': 'api', 'arquivo': 'a', 'linha': 1},
+           {'id': 'X3', 'aceite': 'A1.2', 'resultado': 'morto', 'morto_por': 'falha', 'repo': 'api', 'arquivo': 'b',
+            'linha': 9, 'no_diff_da_onda': False, 'classes_que_falharam': ['BTest']}]
+    _mortos, _cob, _av = O_.avaliar_mortos({'repos': {}}, _o_fake, {}, _vm + [_vm[0]])
+    r.registrar('avaliar_mortos: fora do diff não cobre, linha repetida conta uma vez, id repetido é ignorado',
+                [m['id'] for m in _mortos] == ['X1'] and _cob == {'A1.1'} and len(_av) == 2, str((_mortos, _cob, _av)))
+    r.registrar('minimo_de_mutantes: onda leve 2, risco alto 5',
+                O_.minimo_de_mutantes(_o_fake) == 2 and O_.minimo_de_mutantes(dict(_o_fake, risco='alto')) == 5, '')
+    from unittest.mock import patch
+    def _skip_record(identidade, run, skipped, ok=True, classe='a.SchemaTest', conteudo='skip-fp'):
+        return {'id': identidade, 'repo': 'api', 'tipo': 'teste', 'ok': ok,
+                'fingerprint': {'conteudo': conteudo, 'excluir': 'x'},
+                'por_classe': {classe: {'run': run, 'pulados': skipped, 'falhas': 0, 'erros': 0}}}
+    def _skips(execs, legado=0):
+        fresh = T.execucoes_frescas({'execucoes': execs}, 'api', {'conteudo': 'skip-fp', 'excluir': 'x'})
+        rel_ = C.Relatorio()
+        with patch.object(O_, '_desligados_na_base', return_value=legado):
+            O_._pulados(rel_, 'unused', 'base', 'api', {'SchemaTest'}, fresh)
+        return rel_
+    skipped = _skip_record('E1', 2, 2)
+    complete = _skip_record('E2', 2, 0)
+    r.registrar('pulados: execução posterior completa supera skip e preserva aviso do histórico',
+                not _skips([skipped, complete]).erros and bool(_skips([skipped, complete]).avisos), '')
+    r.registrar('pulados: execução parcial não supera casos pulados',
+                bool(_skips([skipped, _skip_record('E2', 1, 0)]).erros), '')
+    r.registrar('pulados: novo skip depois da execução completa volta a recusar',
+                bool(_skips([skipped, complete, _skip_record('E3', 2, 1)]).erros), '')
+    r.registrar('pulados: execução falha não supera skip',
+                bool(_skips([skipped, _skip_record('E2', 2, 0, ok=False)]).erros), '')
+    r.registrar('pulados: outro fingerprint não supera skip do código atual',
+                bool(_skips([skipped, _skip_record('E2', 2, 0, conteudo='outro')]).erros), '')
+    r.registrar('pulados: outra classe não supera skip',
+                bool(_skips([skipped, _skip_record('E2', 2, 0, classe='a.OutraTest')]).erros), '')
+    r.registrar('pulados: relatório vazio não supera skip',
+                bool(_skips([skipped, _skip_record('E2', 0, 0)]).erros), '')
+    r.registrar('pulados: skip sem execução posterior continua recusado', bool(_skips([skipped]).erros), '')
+    r.registrar('pulados: somente execução completa não cria aviso de supersessão',
+                not _skips([complete]).erros and not _skips([complete]).avisos, '')
+    r.registrar('pulados: quantidade desligada na baseline mantém a regra anterior',
+                not _skips([_skip_record('E1', 2, 1)], legado=1).erros, '')
     falha_leg = {'id': 'E1', 'repo': 'api', 'tipo': 'teste', 'ok': False, 'suite_inteira': True,
                  'fingerprint': {'conteudo': 'c1', 'excluir': 'x'}, 'problemas': ['exit 1', '1 falha(s), 0 erro(s)'],
                  'por_classe': {'a.LegadoTest': {'run': 1, 'falhas': 1, 'erros': 0, 'pulados': 0},
@@ -2416,6 +2468,219 @@ def cenario_mudar_base(r, b):
     r.registrar('base: com trabalho na onda, a base não muda mais', c != 0 and 'commit ligado a tarefa' in o, o)
 
 
+def cenario_baseline_repo_adicionado(r, b):
+    """Repo adicionado após início: nunca selar revisão parcial; recuperar com trilha e nova revisão integral."""
+    c, out = _projeto_com_onda1(b)
+    r.registrar('baseline nova: onda inicial criada', c == 0, out)
+    web = os.path.join(b.base, 'repo-web')
+    clone = subprocess.run(['git', 'clone', '-q', '-b', 'T999-JVP', b.repo, web], env=b.env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    r.registrar('baseline nova: segundo repositório isolado', clone.returncode == 0, clone.stdout.decode('utf-8', 'replace'))
+    def git_web(*args):
+        return subprocess.check_output(['git', '-C', web] + list(args), env=b.env, text=True).strip()
+    git_web('config', 'user.name', 'Autoteste')
+    git_web('config', 'user.email', 'autoteste@exemplo.invalid')
+    c, out = b.demanda('configurar', PROJ, '--repo', 'web', '--caminho', web, '--perfil', 'generico',
+                       '--branch', 'T999-JVP', '--teste', 'python runner.py {classes}', '--decisao', 'D0')
+    r.registrar('baseline nova: segundo repositório configurado', c == 0, out)
+    p = b.ler('PLANO-999-2026.md').replace(
+        '| api | serviço | unitário | `python runner.py` |',
+        '| api | serviço | unitário | `python runner.py` |\n| web | consumidor | unitário | `python runner.py` |') + '''
+#### T1.2 — Consumidor adicional
+
+- **Repo:** web
+- **Onde:** `src/main/Calc.java`, `src/test/CalcTest.java`
+- **Aceite:** A1.1
+- **Teste:** `CalcTest`
+- **Gate:** rapido
+- **Depende de:** T1.1
+'''
+    b.escrever('PLANO-999-2026.md', p, no_repo=False)
+    c, out = b.demanda('validar-plano', PROJ)
+    r.registrar('baseline nova: plano alterado validado', c == 0, out)
+    b.digitou('Aprovo a inclusão do segundo repositório na onda')
+    c, out = b.demanda('aprovar-plano', PROJ, '--citacao', 'Aprovo a inclusão do segundo repositório na onda')
+    r.registrar('baseline nova: plano alterado aprovado', c == 0, out)
+    for args in [('autoconferencia', 'iniciar', PROJ, '1'), ('revisao', 'iniciar', PROJ, '1'),
+                 ('estado', 'reconciliar', PROJ), ('fechar-onda', PROJ, '1', '--simular')]:
+        c, out = b.demanda(*args)
+        r.registrar('baseline nova: %s recusa ausência de baseline' % args[0],
+                    c != 0 and 'sem baseline' in out, out)
+    c, out = b.demanda('commit', PROJ, '--tarefa', 'T1.2', '-m', 'Teste: contrato')
+    r.registrar('baseline nova: commit não inicia sem baseline', c != 0 and 'sem baseline' in out, out)
+
+    # Uma onda anteriormente fechada pela versão antiga também não pode dar GO omitindo o repo.
+    state = b.estado()
+    anterior = json.loads(json.dumps(state))
+    state['ondas']['1']['estado'] = 'fechada'
+    with open(os.path.join(b.proj, '.execucao.json'), 'w', encoding='utf-8') as fh:
+        json.dump(state, fh, ensure_ascii=False)
+    c, out = b.demanda('parecer', 'iniciar', PROJ)
+    reports = sorted(f for f in os.listdir(b.proj) if f.startswith('PARECER-LIBERACAO-') and f.endswith('.md'))
+    if c != 0 or not reports:
+        raise AssertionError('parecer sintético não iniciado: ' + out)
+    report = reports[-1]
+    b.escrever(report, b.ler(report).replace('**<GO | GO COM CONDIÇÕES | NO-GO>**', '**GO**'), no_repo=False)
+    c, out = b.demanda('parecer', 'validar', PROJ)
+    r.registrar('baseline nova: parecer GO recusa onda atual fechada com baseline incompleta',
+                c != 0 and 'sem baseline' in out, out)
+    b.escrever(report, b.ler(report).replace('**GO**', '**GO COM CONDIÇÕES**'), no_repo=False)
+    c, out = b.demanda('parecer', 'validar', PROJ)
+    r.registrar('baseline nova: GO COM CONDIÇÕES também recusa baseline incompleta',
+                c != 0 and 'sem baseline' in out, out)
+    e = b.estado()
+    e['ondas']['1'].pop('consolidada')
+    with open(os.path.join(b.proj, '.execucao.json'), 'w', encoding='utf-8') as fh:
+        json.dump(e, fh, ensure_ascii=False)
+    c, out = b.demanda('parecer', 'validar', PROJ)
+    r.registrar('baseline nova: onda histórica preserva aviso em vez de erro de baseline',
+                'aviso:' in out.lower() and 'histórica' in out and 'sem baseline' in out
+                and not any('ERRO:' in ln and 'sem baseline' in ln for ln in out.splitlines()), out)
+    with open(os.path.join(b.proj, '.execucao.json'), 'w', encoding='utf-8') as fh:
+        json.dump(anterior, fh, ensure_ascii=False)
+
+    # Reprodução de uma execução pela versão antiga, somente na fixture sintética.
+    base = git_web('rev-parse', 'HEAD')
+    with open(os.path.join(web, 'src', 'main', 'Calc.java'), 'w', encoding='utf-8') as fh:
+        fh.write(CALC)
+    with open(os.path.join(web, 'src', 'test', 'CalcTest.java'), 'w', encoding='utf-8') as fh:
+        fh.write(TESTE)
+    git_web('add', 'src/main/Calc.java', 'src/test/CalcTest.java')
+    git_web('commit', '-q', '-m', 'Teste: prova do consumidor')
+    head = git_web('rev-parse', 'HEAD')
+    import comum as CC
+    state = b.estado()
+    state['ondas']['1']['tarefas']['T1.2'] = {'commits': [{
+        'repo': 'web', 'hash': head, 'assunto': 'Teste: prova do consumidor',
+        'correcao': None, 'decisao': None, 'fora_do_onde': [], 'em': CC.agora(),
+    }]}
+    fp = CC.fingerprint(b.repo)
+    state['autoconferencias'].append({'id': 'AC90', 'onda': '1', 'fingerprints': {'api': fp},
+                                      'hash_onda': CC.hash_da_onda(p, '1'), 'validada_em': CC.agora()})
+    state['revisoes'].append({'id': 'RV90', 'onda': '1', 'fingerprints': {'api': fp},
+                              'hash_onda': CC.hash_da_onda(p, '1'), 'arquivos': {}, 'iniciada_em': CC.agora()})
+    with open(os.path.join(b.proj, '.execucao.json'), 'w', encoding='utf-8') as fh:
+        json.dump(state, fh, ensure_ascii=False)
+    b.escrever('autoconferencia-onda-1.md', 'conferência parcial\n', no_repo=False)
+    b.escrever('revisao-onda-1.md', 'revisão parcial\n', no_repo=False)
+    c, out = b.demanda('autoconferencia', 'validar', PROJ, '1')
+    r.registrar('baseline nova: validação recusa selo parcial antigo', c != 0 and 'não cobre a baseline completa' in out, out)
+    c, out = b.demanda('onda', 'incluir-repo', PROJ, '1', '--repo', 'web', '--head', base, '--decisao', 'D1')
+    r.registrar('baseline nova: decisão sem finalidade não inclui repo', c != 0, out)
+    d = b.decidir('Autorizo incluir a baseline do segundo repositório nesta onda', 'Inclui a baseline Web.', 'base', '1')
+    def gravar_fixture(e):
+        with open(os.path.join(b.proj, '.execucao.json'), 'w', encoding='utf-8') as fh:
+            json.dump(e, fh, ensure_ascii=False)
+
+    e = b.estado()
+    e['revisoes'][-1]['validada_em'] = CC.agora()
+    gravar_fixture(e)
+    c, out = b.demanda('onda', 'incluir-repo', PROJ, '1', '--repo', 'web', '--head', base, '--decisao', d)
+    r.registrar('baseline nova: não altera escopo após revisão validada', c != 0 and 'escopo está congelado' in out, out)
+    e = b.estado()
+    e['revisoes'][-1].pop('validada_em')
+    hash_original = e['revisoes'][-1]['hash_onda']
+    e['revisoes'][-1]['hash_onda'] = 'plano_anterior'
+    gravar_fixture(e)
+    c, out = b.demanda('onda', 'incluir-repo', PROJ, '1', '--repo', 'web', '--head', base, '--decisao', d)
+    r.registrar('baseline nova: não amplia escopo depois de iniciada a revisão',
+                c != 0 and 'plano mudou depois' in out, out)
+    e = b.estado()
+    e['revisoes'][-1]['hash_onda'] = hash_original
+    e['sessoes_mutacao'].append({'id': 'S90', 'onda': '1', 'estado': 'preparada'})
+    gravar_fixture(e)
+    c, out = b.demanda('onda', 'incluir-repo', PROJ, '1', '--repo', 'web', '--head', base, '--decisao', d)
+    r.registrar('baseline nova: sessão de mutação aberta bloqueia inclusão', c != 0 and 'sessões de mutação' in out, out)
+    e = b.estado()
+    e['sessoes_mutacao'].pop()
+    gravar_fixture(e)
+    sujo = os.path.join(web, 'arquivo-nao-rastreado.txt')
+    with open(sujo, 'w', encoding='utf-8') as fh:
+        fh.write('alteração local')
+    c, out = b.demanda('onda', 'incluir-repo', PROJ, '1', '--repo', 'web', '--head', base, '--decisao', d)
+    r.registrar('baseline nova: repositório sujo bloqueia inclusão', c != 0 and 'não commitadas' in out, out)
+    os.remove(sujo)
+    e = b.estado()
+    salvo = e['ondas']['1']['tarefas']['T1.2']['commits']
+    e['ondas']['1']['tarefas']['T1.2']['commits'] = []
+    gravar_fixture(e)
+    c, out = b.demanda('onda', 'incluir-repo', PROJ, '1', '--repo', 'web', '--head', base, '--decisao', d)
+    r.registrar('baseline nova: commit não ligado à tarefa é recusado', c != 0 and 'não coincidem' in out, out)
+    e = b.estado()
+    e['ondas']['1']['tarefas']['T1.2']['commits'] = salvo
+    gravar_fixture(e)
+    c, out = b.demanda('onda', 'incluir-repo', PROJ, '1', '--repo', 'web', '--head', head, '--decisao', d)
+    r.registrar('baseline nova: não aceita base que oculta commit ligado', c != 0 and 'não coincidem' in out, out)
+    c, out = b.demanda('onda', 'incluir-repo', PROJ, '1', '--repo', 'web', '--head', base, '--decisao', d)
+    e = b.estado()
+    r.registrar('baseline nova: inclusão preserva histórico e invalida selos parciais',
+                c == 0 and e['ondas']['1']['baseline']['web']['head'] == base
+                and e['revisoes'][-1].get('invalidada_por_baseline')
+                and e['autoconferencias'][-1].get('invalidada_por_baseline'), out)
+    import mutantes as MT
+    e['sessoes_mutacao'].append({'id': 'S90', 'onda': '1', 'estado': 'limpa', 'integridade_ok': True,
+                                  'tipo': 'revisor', 'revisao': 'RV90', 'mutantes': [{'id': 'M90'}]})
+    r.registrar('baseline nova: mutante da revisão inválida não é herdado',
+                not MT.mutantes_validos(e, '1', {}))
+    c, out = b.demanda('fechar-onda', PROJ, '1', '--simular')
+    r.registrar('baseline nova: revisão parcial invalidada não permite fechamento',
+                c != 0 and 'não cobre a baseline completa' in out, out)
+    c, out = b.demanda('revisao', 'iniciar', PROJ, '1')
+    r.registrar('baseline nova: nova revisão exige autoconferência integral',
+                c != 0 and 'sem autoconferência válida' in out, out)
+    b.escrever('src/main/Calc.java', CALC)
+    b.escrever('src/test/CalcTest.java', TESTE)
+    c, out = b.demanda('autoconferencia', 'iniciar', PROJ, '1')
+    ac = b.ler('autoconferencia-onda-1.md')
+    l_vip = b.linha_de('src/test/CalcTest.java', 'desconto(100, True) == 90')
+    l_gr = b.linha_de('src/test/CalcTest.java', 'grande(11) is True')
+    vip_api = '| A1.1 | api:src/test/CalcTest.java:%d | `assert desconto(100, True) == 90` | análise: `paga 90%% do valor` | OK |' % l_vip
+    vip_ambos = ('| A1.1 | api:src/test/CalcTest.java:%d; web:src/test/CalcTest.java:%d | '
+                 '`assert desconto(100, True) == 90`; `assert desconto(100, True) == 90` | '
+                 'análise: `paga 90%% do valor` | OK |') % (l_vip, l_vip)
+    ac = re.sub(r'\| A1\.1 \|[^\n]*', lambda _: vip_api, ac)
+    ac = re.sub(r'\| A1\.2 \|[^\n]*',
+                '| A1.2 | api:src/test/CalcTest.java:%d | `assert grande(11) is True` | análise: `mais de 10 itens é grande` | OK |' % l_gr, ac)
+    ac = re.sub(r'(?s)(## Asserções rasas\n\n)<[^>]*>', r'\1Asserções de valores e limites conferidas.', ac)
+    b.escrever('autoconferencia-onda-1.md', ac, no_repo=False)
+    c, out = b.demanda('autoconferencia', 'validar', PROJ, '1')
+    r.registrar('baseline nova: aceite OK exige evidência de todos os repos do aceite',
+                c != 0 and 'falta evidência de teste' in out and 'web' in out, out)
+    vip_invalido = ('| A1.1 | api:src/test/CalcTest.java:%d; web:src/test/CalcTest.java:%d | '
+                    '`assert desconto(100, True) == 90`; `asserção inexistente` | '
+                    'análise: `paga 90%% do valor` | OK |') % (l_vip, l_vip)
+    b.escrever('autoconferencia-onda-1.md', ac.replace(vip_api, vip_invalido), no_repo=False)
+    c, out = b.demanda('autoconferencia', 'validar', PROJ, '1')
+    r.registrar('baseline nova: referência Web sem trecho real não satisfaz o gate',
+                c != 0 and 'falta evidência de teste' in out and 'web' in out, out)
+    vip_comentario = ('| A1.1 | api:src/test/CalcTest.java:%d; web:src/test/CalcTest.java:1 | '
+                      '`assert desconto(100, True) == 90`; `# @Test` | '
+                      'análise: `paga 90%% do valor` | OK |') % l_vip
+    b.escrever('autoconferencia-onda-1.md', ac.replace(vip_api, vip_comentario), no_repo=False)
+    c, out = b.demanda('autoconferencia', 'validar', PROJ, '1')
+    r.registrar('baseline nova: comentário não satisfaz a evidência Web',
+                c != 0 and 'falta evidência de teste' in out and 'web' in out, out)
+    b.escrever('autoconferencia-onda-1.md', ac.replace(vip_api, vip_ambos), no_repo=False)
+    c, out = b.demanda('autoconferencia', 'validar', PROJ, '1')
+    r.registrar('baseline nova: evidências dos dois repos validam a autoconferência', c == 0, out)
+    c, out = b.demanda('revisao', 'iniciar', PROJ, '1')
+    e = b.estado()
+    r.registrar('baseline nova: revisão integral sela ambos e preserva rodada anterior',
+                c == 0 and len(e['revisoes']) == 2 and e['revisoes'][-1].get('integral_apos_baseline')
+                and set(e['revisoes'][-1]['fingerprints']) == {'api', 'web'}, out)
+    web_teste = os.path.join(web, 'src', 'test', 'CalcTest.java')
+    original = open(web_teste, 'rb').read()
+    try:
+        with open(web_teste, 'ab') as fh:
+            fh.write(b'\n# mudou depois da revisao\n')
+        c, out = b.demanda('revisao', 'validar', PROJ, '1')
+        r.registrar('baseline nova: alteração Web após revisão invalida o selo',
+                    c != 0 and 'web: o código mudou' in out, out)
+    finally:
+        with open(web_teste, 'wb') as fh:
+            fh.write(original)
+
+
 def cenario_teto_e_desbloqueio(r, b):
     """Gate por tarefa no commit, onda leve sem autoconferência, escopo congelado e pendência, correção
     com --correcao, pré-revisão do autor e rodada de confirmação com reconfirmar, teto de 3, bloqueio e
@@ -2935,6 +3200,73 @@ def cenario_confirmacao_alarme(r, b):
                 bool(b.estado()['ondas']['1'].get('heranca_relaxada_invalida')), str(b.estado()['ondas']['1']))
     r.registrar('com a herança relaxada invalidada, só a estrita vale',
                 not M_.relaxada_vale(C_.carregar_estado(b.proj), '1'), '')
+
+
+def cenario_confirmacao_rv3(r, b):
+    """3ª revisão: o morto relaxado da RV1 e a reconfirmação dele na RV2 herdam juntos e são uma
+    mutação só (a amostra reaplica 1 e o `validar` exige 1); a trava da rodada de confirmação segue o
+    critério do fechamento (mínimo de linhas distintas)."""
+    x = _confirmacao_rv1_e_correcao(r, b)
+    calc2 = x['calc2']
+    b.demanda('mutante', 'preparar', PROJ, '--repo', 'api', '--autor')
+    b.demanda('mutante', 'reaplicar', PROJ)
+    b.demanda('mutante', 'limpar', PROJ)
+    c, o = b.demanda('revisao', 'iniciar', PROJ, '1')
+    r.registrar('rv3: RV2 inicia', c == 0 and 'RV2' in o, o)
+    b.demanda('mutante', 'preparar', PROJ, '--repo', 'api')
+    c, o = b.demanda('mutante', 'reconfirmar', PROJ)
+    r.registrar('rv3: na RV2 o reconfirmar reaplica o sobrevivente e a amostra (1 de 1)',
+                c == 0 and 'amostra da herança relaxada: 1 de 1' in o, o)
+    b.demanda('mutante', 'limpar', PROJ)
+
+    def _rv_aprovada():
+        l_vip = b.linha_de('src/test/CalcTest.java', 'desconto(100, True) == 90')
+        l_fr = b.linha_de('src/test/CalcTest.java', 'grande(10) is False')
+        return {
+            'A1.1': '| A1.1 | api:src/test/CalcTest.java:%d | `assert desconto(100, True) == 90` | análise: `paga 90%% do valor` | OK |' % l_vip,
+            'A1.2': '| A1.2 | api:src/test/CalcTest.java:%d | `assert grande(10) is False` | análise: `com 10 itens, não é grande` | OK |' % l_fr}
+    _preencher_rv(b, '1', 'APROVADA', _rv_aprovada())
+    c, o = b.demanda('revisao', 'validar', PROJ, '1')
+    r.registrar('rv3: RV2 aprova', c == 0, o)
+
+    # nova mudança de produção em outra linha (e o teste só ganha linhas): o original e a reconfirmação
+    # dele perdem a herança estrita e ficam ambos com a relaxada
+    b.escrever('src/main/Calc.java', calc2.replace('    return valor + 0\n', '    return valor + 0 + 0\n'))
+    with open(os.path.join(b.repo, 'src/test/CalcTest.java'), 'a', encoding='utf-8') as fh:
+        fh.write('\ndef test_sem_desconto_extra():\n    assert desconto(50, False) == 50\n')
+    b.demanda('testar', PROJ, '--repo', 'api', '--classes', 'CalcTest')
+    b.git('add', '-A')
+    c, o = b.demanda('commit', PROJ, '--tarefa', 'T1.1', '-m', 'Desconto: ajuste', '--correcao', 'RV2')
+    r.registrar('rv3: commit depois da RV2', c == 0, o)
+    b.demanda('mutante', 'preparar', PROJ, '--repo', 'api', '--autor')
+    b.demanda('mutante', 'reaplicar', PROJ)
+    b.demanda('mutante', 'limpar', PROJ)
+    c, o = b.demanda('revisao', 'iniciar', PROJ, '1')
+    r.registrar('rv3: RV3 inicia', c == 0 and 'RV3' in o, o)
+    b.demanda('mutante', 'preparar', PROJ, '--repo', 'api')
+    c, o = b.demanda('mutante', 'reconfirmar', PROJ)
+    r.registrar('rv3: original + reconfirmação relaxados são uma origem — a amostra reaplica 2 de 2 (M1 e M2), não 3',
+                c == 0 and 'amostra da herança relaxada: 2 de 2' in o, o)
+    # trava: A1.1 provado e o mínimo da onda leve (2 linhas distintas) cumprido — recusa, citando o placar
+    lif = b.linha_de('src/main/Calc.java', 'if vip:')
+    args_vip = ('mutante', 'aplicar', PROJ, '--arquivo', 'src/main/Calc.java', '--linha', str(lif), '--de', 'if vip:',
+                '--para', 'if not vip:', '--aceite', 'A1.1', '--testes', 'CalcTest')
+    c, o = b.demanda(*args_vip)
+    r.registrar('rv3: aceite provado e mínimo cumprido — mutante novo em linha que não mudou é recusado',
+                c != 0 and 'rodada de confirmação' in o and 'mínimo' in o and '(2 de 2)' in o, o)
+    # abaixo do mínimo (risco alto pede 5) o fechamento não fecha: a trava libera o mutante novo
+    plano = b.ler('PLANO-999-2026.md')
+    try:
+        b.escrever('PLANO-999-2026.md', plano.replace('**Risco:** normal', '**Risco:** alto', 1), no_repo=False)
+        c, o = b.demanda(*args_vip)
+        r.registrar('rv3: onda abaixo do mínimo — mutante novo em linha que não mudou é aceito',
+                    c == 0 and 'MORTO' in o, o)
+    finally:
+        b.escrever('PLANO-999-2026.md', plano, no_repo=False)
+    b.demanda('mutante', 'limpar', PROJ)
+    _preencher_rv(b, '1', 'APROVADA', _rv_aprovada())
+    c, o = b.demanda('revisao', 'validar', PROJ, '1')
+    r.registrar('rv3: a RV3 aprova com a amostra contada pela origem (sem "2 … e só 1")', c == 0, o)
 
 
 def cenario_autoconferencia(r, b):
@@ -3523,9 +3855,11 @@ def main():
                        ('Autoconferência (onda que não é leve)', cenario_autoconferencia),
                        ('Rodada de confirmação', cenario_confirmacao),
                        ('Rodada de confirmação — alarme da herança relaxada', cenario_confirmacao_alarme),
+                       ('Rodada de confirmação — 3ª revisão (origem e mínimo)', cenario_confirmacao_rv3),
                        ('Rodada mecânica (`revisao confirmar`)', cenario_mecanica),
                        ('Rodada mecânica — o que ela recusa', cenario_mecanica_recusas),
                        ('Onda histórica (de antes da 0.4.0)', cenario_historico),
+                       ('Baseline de repositório adicionado', cenario_baseline_repo_adicionado),
                        ('Base da onda recuada', cenario_mudar_base), ('Gate de padrão', cenario_padrao),
                        ('Mutante por oráculo e scratch', cenario_mutante_oraculo),
                        ('Decisão com finalidade', cenario_decisao_finalidade),
