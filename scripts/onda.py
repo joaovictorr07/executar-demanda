@@ -661,6 +661,7 @@ def conta_fora_do_diff(o, m, testes_da_onda):
 # o nome do arquivo em PascalCase + Spec (ou Test): app-shortcut.spec.ts -> AppShortcutSpec.
 RE_SPEC_JS = re.compile(r'\.(spec|test)\.(ts|js|mjs|tsx|jsx)$')
 RE_CASO_JS = re.compile(r'\b(it|test)(\.\w+(\([^)]*\))?)*\s*\(')
+RE_CASO_DART = re.compile(r'\b(?:test|testWidgets)\s*\(')
 
 
 def classe_de_spec(rel):
@@ -672,10 +673,18 @@ def classe_de_spec(rel):
     return ''.join(p[0].upper() + p[1:] for p in partes) + m.group(1).capitalize()
 
 
+def classe_de_teste_dart(rel):
+    """Alias de JUnit do adaptador Flutter: sales_persistence_test.dart -> SalesPersistenceTest."""
+    if not rel.startswith('test/') or not rel.endswith('_test.dart'):
+        return None
+    nome = os.path.basename(rel)[:-len('.dart')]
+    partes = re.findall(r'[A-Za-z0-9]+', nome)
+    return ''.join(p[0].upper() + p[1:] for p in partes)
+
+
 def _testes_alterados(real, base, ate=None):
-    """Classes de teste criadas ou alteradas desde o início da onda: Java com @Test, e spec JS/TS
-    com algum caso (`it(`/`test(`), pelo nome de classe de `classe_de_spec`. Sem `ate`, até o que
-    está no disco agora; com `ate` (um commit), até ele."""
+    """Classes de teste Java, JS/TS e Dart mudadas desde a base, pelo alias do executor.
+    Sem `ate`, considera os arquivos no disco; com `ate`, considera o conteúdo do commit."""
     if ate:
         nomes = set(C.git(real, 'diff', '--name-only', base, ate).splitlines())
     else:
@@ -684,7 +693,8 @@ def _testes_alterados(real, base, ate=None):
     for rel in nomes:
         java = rel.endswith('.java') and M._eh_teste(rel)
         spec = classe_de_spec(rel)
-        if not (java or spec):
+        dart = classe_de_teste_dart(rel)
+        if not (java or spec or dart):
             continue
         if ate:
             texto = C.git(real, 'show', '%s:%s' % (ate, rel), checar=False)
@@ -700,6 +710,8 @@ def _testes_alterados(real, base, ate=None):
             classes.add(_classe_java(rel))
         elif spec and RE_CASO_JS.search(texto):
             classes.add(spec)
+        elif dart and RE_CASO_DART.search(texto):
+            classes.add(dart)
     return classes
 
 

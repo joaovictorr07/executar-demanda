@@ -734,6 +734,40 @@ def checar_unidades(r):
     r.registrar('classe Java alterada ganha o nome qualificado pelo caminho',
                 OND._classe_java('src/test/java/x/service/FooTest.java') == 'x.service.FooTest'
                 and OND._classe_java('src/test/FooTest.java') == 'FooTest')
+    with tempfile.TemporaryDirectory(prefix='autoteste-flutter-') as repo_dart:
+        C.git(repo_dart, 'init', '-q')
+        C.git(repo_dart, 'config', 'user.name', 'Autoteste')
+        C.git(repo_dart, 'config', 'user.email', 'autoteste@exemplo.invalid')
+        C.git(repo_dart, 'config', 'core.hooksPath', os.devnull)
+        C.git(repo_dart, 'commit', '-q', '--allow-empty', '-m', 'Criar base do autoteste Flutter')
+        base_dart = C.git(repo_dart, 'rev-parse', 'HEAD').strip()
+        casos_dart = {
+            'test/sales_persistence_test.dart': "void main() { test('persistência', () {}); }",
+            'test/ui/pdv_ux_regression_test.dart': "void main() { testWidgets('foco', (tester) async {}); }",
+            'test/apoio_test.dart': 'int auxiliar() => 1;',
+            'lib/fora_do_teste_test.dart': "void main() { test('fora da pasta de testes', () {}); }",
+        }
+        for rel, texto in casos_dart.items():
+            caminho = os.path.join(repo_dart, rel)
+            os.makedirs(os.path.dirname(caminho), exist_ok=True)
+            with open(caminho, 'w', encoding='utf-8') as fh:
+                fh.write(texto + '\n')
+        antes_do_commit = OND._testes_alterados(repo_dart, base_dart)
+        C.git(repo_dart, 'add', '.')
+        C.git(repo_dart, 'commit', '-q', '-m', 'Acrescentar casos Dart ao autoteste')
+        head_dart = C.git(repo_dart, 'rev-parse', 'HEAD').strip()
+        alterados_dart = OND._testes_alterados(repo_dart, base_dart, head_dart)
+        esperadas_dart = {'SalesPersistenceTest', 'PdvUxRegressionTest'}
+        r.registrar('Flutter: reconhece classes Dart de test e testWidgets no diff, inclusive de um commit',
+                    antes_do_commit == alterados_dart == esperadas_dart,
+                    str((antes_do_commit, alterados_dart)))
+        onda_dart = {'so_testes': False, 'tarefas': {'T1.1': _t('A1.1', 'test/sales_persistence_test.dart')}}
+        morto_dart = {'repo': 'pdv', 'aceite': 'A1.1', 'morto_por': 'falha',
+                      'classes_que_falharam': ['SalesPersistenceTest']}
+        r.registrar('Flutter: asserção em teste Dart alterado conta em aceite só de testes; erro não conta',
+                    OND.conta_fora_do_diff(onda_dart, morto_dart, {'pdv': alterados_dart})
+                    and not OND.conta_fora_do_diff(onda_dart, dict(morto_dart, morto_por='erro'),
+                                                   {'pdv': alterados_dart}))
     r.registrar('onda comum: aceite sem tarefa não conta fora do diff',
                 not OND.conta_fora_do_diff(comum, dict(base_m, aceite='A1.9'), novos))
     import mutantes as MUT
