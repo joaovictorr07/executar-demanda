@@ -51,7 +51,7 @@ PADRAO_PASTA = re.compile(r'^(?P<numero>\d+)\s*-\s*(?P<ano>\d{4})$')
 # parecer. Onda: "2", "4b", "10".
 RE_ONDA = r'\d+[a-z]?'
 RE_TAREFA = re.compile(r'\bT(%s)\.(\d+)\b' % RE_ONDA)
-RE_ACEITE = re.compile(r'\bA(%s)\.(\d+)\b' % RE_ONDA)
+RE_ACEITE = re.compile(r'\bA(%s)(?:\.(\d+))?\b' % RE_ONDA)
 
 
 # ------------------------------------------------------------------------------ ambiente
@@ -401,9 +401,6 @@ def repo_cfg(estado, nome):
     return cfg
 
 
-# Uma regra só. A onda iniciada a partir da 0.4.0 grava `consolidada` e segue as regras deste
-# documento; as de antes (rótulo `regras` 1–3) são históricas — só leitura: painel, métricas e
-# parecer. Onda histórica que não esteja encerrada não anda mais (`exigir_onda_consolidada`).
 SKILL_DIR = os.environ.get('EXEC_DEMANDA_SKILL_DIR') or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -432,15 +429,6 @@ def historica(eo):
 def rotulo_regras(eo):
     """Rótulo para painel e métricas: `r1`, `r2`, `r3` (históricas) ou `atual`. Não decide gate."""
     return 'r%d' % (eo or {}).get('regras', 1) if historica(eo) else 'atual'
-
-
-def exigir_onda_consolidada(estado, oid):
-    """Onda histórica não encerrada não anda com esta versão da skill."""
-    eo = (estado.get('ondas') or {}).get(oid)
-    if eo and historica(eo) and eo.get('estado') not in TERMINAIS:
-        raise SystemExit('recusado: a onda %s é de antes da 0.4.0 (regras %s) e não está encerrada — feche-a com '
-                         'a versão 0.3.1 da skill, ou decida com o usuário replanejá-la numa onda nova'
-                         % (oid, eo.get('regras', 1)))
 
 
 def versao_skill():
@@ -902,190 +890,6 @@ def casa_padrao(caminho, padroes):
         if any(c in p for c in '*?') and _glob_regex(p).match(caminho):
             return True
     return False
-
-
-# ------------------------------------------------------------------------------ fala do usuário
-#
-# O hook `~/.codex/skills/executar-demanda/hooks/registrar-fala-usuario.py` grava, a cada mensagem digitada e a cada
-# resposta de request_user_input, uma linha JSON em `~/.codex/executar-demanda/falas-usuario/AAAA-MM.jsonl`. É a
-# única prova, fora da conversa, de que uma decisão veio do usuário: toda decisão com fonte
-# "usuario" e toda aprovação de plano citam um trecho literal que tem de estar lá.
-
-def _pastas_falas_candidatas():
-    pastas = []
-    env = os.environ.get('EXEC_DEMANDA_FALAS')
-    if env:
-        pastas.append(os.path.normpath(os.path.expanduser(env)))
-    # Gemini / Antigravity
-    gemini_dir = os.path.normpath(os.path.expanduser('~/.gemini/falas-usuario'))
-    pastas.append(gemini_dir)
-    # Codex
-    codex_home = os.environ.get('CODEX_HOME', os.path.expanduser('~/.codex'))
-    pastas.append(os.path.normpath(os.path.join(codex_home, 'executar-demanda', 'falas-usuario')))
-    # Claude Code
-    pastas.append(os.path.normpath(os.path.expanduser('~/.claude/falas-usuario')))
-    return [p for p in dict.fromkeys(pastas) if os.path.isdir(p)]
-
-
-def _padrao_falas():
-    env = os.environ.get('EXEC_DEMANDA_FALAS')
-    if env:
-        return os.path.normpath(os.path.expanduser(env))
-    if os.path.isdir(os.path.expanduser('~/.gemini')):
-        return os.path.normpath(os.path.expanduser('~/.gemini/falas-usuario'))
-    codex_home = os.environ.get('CODEX_HOME', os.path.expanduser('~/.codex'))
-    if os.path.isdir(codex_home):
-        return os.path.normpath(os.path.join(codex_home, 'executar-demanda', 'falas-usuario'))
-    return os.path.normpath(os.path.expanduser('~/.claude/falas-usuario'))
-
-
-FALAS = _padrao_falas()
-MIN_CITACAO = 12
-# Prompts que o Claude Code injeta como se fossem do usuário (o hook já não os grava; o filtro
-# aqui limpa o que entrou antes dele).
-NAO_E_FALA = ('<task-notification', '<agent-message', '<local-command-stdout', '<local-command-stderr',
-              '<system-reminder')
-
-
-def falas():
-    """Entradas do log, em ordem. Linha corrompida é ignorada (o hook nunca bloqueia)."""
-    saida = []
-    vistos = set()
-    pastas = _pastas_falas_candidatas()
-    if not pastas and os.path.isdir(FALAS):
-        pastas = [FALAS]
-    for pasta in pastas:
-        for nome in sorted(os.listdir(pasta)):
-            if not nome.endswith('.jsonl'):
-                continue
-            with open(os.path.join(pasta, nome), encoding='utf-8', errors='replace') as fh:
-                for ln in fh:
-                    try:
-                        e = json.loads(ln)
-                    except ValueError:
-                        continue
-                    if not isinstance(e, dict) or not e.get('texto'):
-                        continue
-                    e['texto'] = _curar_mojibake(e['texto'])
-                    if 'resposta' in e and isinstance(e['resposta'], str):
-                        e['resposta'] = _curar_mojibake(e['resposta'])
-                    if 'notas' in e and isinstance(e['notas'], str):
-                        e['notas'] = _curar_mojibake(e['notas'])
-                    if 'pergunta' in e and isinstance(e['pergunta'], str):
-                        e['pergunta'] = _curar_mojibake(e['pergunta'])
-                    if e.get('tipo') == 'prompt' and e['texto'].lstrip().startswith(NAO_E_FALA):
-                        continue
-                    chave_unica = (e.get('em'), e.get('texto'))
-                    if chave_unica in vistos:
-                        continue
-                    vistos.add(chave_unica)
-                    saida.append(e)
-    saida.sort(key=lambda x: str(x.get('em') or ''))
-    return saida
-
-
-def chave_citacao(texto):
-    """A `chave` sem crases, aspas e caracteres invisíveis: a citação as perde ao ser normalizada, e a fala tem de perdê-las
-    igual, senão uma resposta com `código` nunca casa com a cópia literal dela."""
-    t = _curar_mojibake(texto or '')
-    t = re.sub(r'[`"“”‘’\'\u200b\u200c\u200d\u00a0]', ' ', t)
-    return chave(t)
-
-
-def _casa_citacao(cit, entrada):
-    """A citação está na entrada. Numa resposta de request_user_input, o que prova é a resposta: o
-    trecho cabe inteiro na resposta (e notas); ou, quando a resposta é curta demais para ser citada
-    sozinha, o trecho contém a resposta inteira (e pode trazer o fim da pergunta). Citar só a
-    pergunta, ou um prefixo da resposta ("…?: S" casando com "Sim" e com "Sem"), não prova nada."""
-    if entrada.get('tipo') != 'resposta':
-        return cit in chave_citacao(entrada['texto'])
-    resposta = chave_citacao(entrada.get('resposta', ''))
-    notas = chave_citacao(entrada.get('notas', ''))
-    if cit in resposta or (notas and cit in notas) or (notas and cit in chave(resposta + ' ' + notas)):
-        return True
-    return bool(resposta) and resposta in cit and cit in chave_citacao(entrada['texto'])
-
-
-def _repo_principal_worktree(caminho):
-    """Se `caminho` é uma git worktree ligada, devolve a raiz do repositório principal; senão None."""
-    if not os.path.isdir(caminho) or not git_ok(caminho, 'rev-parse', '--git-dir'):
-        return None
-    saida = git(caminho, 'rev-parse', '--git-dir', '--git-common-dir', checar=False)
-    linhas = [l.strip() for l in saida.splitlines() if l.strip()]
-    if len(linhas) != 2:
-        return None
-    git_dir = os.path.normcase(os.path.abspath(os.path.join(caminho, linhas[0])))
-    common_dir = os.path.abspath(os.path.join(caminho, linhas[1]))
-    if git_dir == os.path.normcase(common_dir):
-        return None
-    if os.path.basename(common_dir) == '.git':
-        return os.path.dirname(common_dir)
-    return None
-
-
-def locais_do_projeto(pasta, estado):
-    """Onde uma fala sobre este projeto pode ter sido dita: a pasta dele, os repositórios
-    e, quando um repositório é uma git worktree ligada, o repositório Git principal dele."""
-    locais = [os.path.abspath(pasta)]
-    for cfg in (estado or {}).get('repos', {}).values():
-        if cfg.get('caminho'):
-            cam = os.path.abspath(cfg['caminho'])
-            if cam not in locais:
-                locais.append(cam)
-            principal = _repo_principal_worktree(cam)
-            if principal and principal not in locais:
-                locais.append(principal)
-    return locais
-
-
-def _dentro(cwd, locais):
-    if not cwd:
-        return False
-    cwd = os.path.normcase(os.path.abspath(cwd))
-    return any(cwd == os.path.normcase(l) or cwd.startswith(os.path.normcase(l) + os.sep) for l in locais)
-
-
-def citacao_do_usuario(citacao, depois_de=None, locais=None):
-    """(entrada, erro). `depois_de`: epoch; só valem falas posteriores. `locais`: só valem falas
-    ditas numa sessão aberta num desses diretórios (a pasta do projeto ou um repositório dele) —
-    uma fala dita noutro projeto não prova decisão deste."""
-    cit = chave_citacao(citacao)
-    if len(cit) < MIN_CITACAO:
-        return None, ('citação com menos de %d caracteres — cite um trecho que só a fala do '
-                      'usuário tem' % MIN_CITACAO)
-    todas = falas()
-    if not todas:
-        return None, ('nenhuma fala do usuário registrada em %s — o hook registrar-fala-usuario '
-                      'não está instalado. Sem ele não há como provar a decisão' % FALAS)
-    achadas = [e for e in todas if _casa_citacao(cit, e)]
-    if not achadas:
-        return None, ('a citação não está em nenhuma fala do usuário: %r. Cite literalmente o que '
-                      'ele digitou ou respondeu (numa resposta, a resposta — não a pergunta que você '
-                      'escreveu); nunca o que você acha que ele quis dizer' % citacao)
-    if locais is not None:
-        no_projeto = [e for e in achadas if _dentro(e.get('cwd'), locais)]
-        if not no_projeto:
-            return None, ('a fala citada foi dita fora deste projeto (sessão em %s); vale só fala de '
-                          'sessão aberta na pasta do projeto ou num repositório dele: %s'
-                          % (achadas[-1].get('cwd') or 'diretório desconhecido', ', '.join(locais)))
-        achadas = no_projeto
-    if depois_de is not None:
-        recentes = [e for e in achadas if epoch_iso(e.get('em')) > depois_de]
-        if not recentes:
-            return None, ('a fala citada é anterior à versão atual do plano (%s): o usuário aprovou '
-                          'outra versão' % achadas[-1].get('em'))
-        achadas = recentes
-    return achadas[-1], None
-
-
-def fala_por_momento(em, citacao=None):
-    """A entrada do log gravada em `em` (o carimbo que a decisão guardou). As respostas de uma mesma
-    chamada de request_user_input têm o mesmo carimbo: com `citacao`, vale a que a contém."""
-    mesmas = [e for e in falas() if e.get('em') == em]
-    if citacao:
-        cit = chave_citacao(citacao)
-        mesmas = [e for e in mesmas if _casa_citacao(cit, e)] or [e for e in mesmas if cit in chave_citacao(e['texto'])]
-    return mesmas[0] if mesmas else None
 
 
 def epoch_iso(texto):

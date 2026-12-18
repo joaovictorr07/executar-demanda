@@ -2,7 +2,7 @@
   "name": "executar-demanda",
   "displayName": "Executar Demanda em Ondas",
   "version": "1.0.0",
-  "description": "Planeja e executa a implementação de demandas e features de software em ondas estruturadas — plano com aceite e tarefas rastreáveis à análise, commits padronizados, testes registrados, injeção de mutantes em scratch isolado, revisor independente por onda e parecer de liberação GO/NO-GO —, com gates que scripts Python fazem valer.",
+  "description": "Escopo aprovado e execução adaptável em ondas, com evidências por risco, revisão independente e retomada automática.",
   "author": "Open Source / Comunidade",
   "repository": "https://github.com/joaovictorr07/executar-demanda"
 }

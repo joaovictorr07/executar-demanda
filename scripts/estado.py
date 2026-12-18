@@ -93,11 +93,18 @@ def reconciliar(pasta, args):
         eo = estado['ondas'][ativa]
         ligados = {c['hash'] for r in eo.get('tarefas', {}).values() for c in r.get('commits', [])}
         for repo, b in eo.get('baseline', {}).items():
-            real = estado['repos'][repo]['caminho']
+            real = estado['repos'].get(repo, {}).get('caminho')
+            if not real or not b.get('head') or not os.path.isdir(real) or not C.commit_existe(real, b['head']):
+                rel.aviso('base ausente para %s; esclareça somente os vínculos afetados' % repo)
+                continue
             for h in C.git(real, 'rev-list', '%s..HEAD' % b['head']).splitlines():
                 if h not in ligados:
                     rel.aviso('%s: commit %s na onda %s sem tarefa — `vincular`' % (repo, h[:9], ativa))
         p = P.Plano(C.arquivo_plano(pasta))
+        import politica
+        lacuna = politica.conferir(pasta, estado, p, ativa)
+        if lacuna:
+            rel.aviso(lacuna)
         o = p.onda(ativa)
         if o:
             erro_base = P.erro_baseline(o, eo)
@@ -132,7 +139,9 @@ def _situacao_onda(estado, o, fps, pasta=None):
     if not eo:
         return '⏳ Não iniciada'
     if eo['estado'] == 'fechada':
-        return '✅ Fechada em %s' % eo['fechada_em'][:10]
+        if eo.get('ressalva'):
+            return 'Fechada com ressalva ' + eo['ressalva']['decisao']
+        return '✅ Fechada em %s' % eo.get('fechada_em', 'data ausente')[:10]
     if eo['estado'] in ('replanejada', 'abandonada'):
         return '⛔ %s (%s)' % (eo['estado'].capitalize(), eo[eo['estado']]['decisao'])
     if eo['estado'] == 'bloqueada':
@@ -140,6 +149,16 @@ def _situacao_onda(estado, o, fps, pasta=None):
     feitas = sum(1 for t in o['ordem_tarefas'] if eo.get('tarefas', {}).get(t, {}).get('commits')
                  or eo.get('tarefas', {}).get(t, {}).get('sem_commit'))
     partes = ['%d/%d tarefas com commit' % (feitas, len(o['ordem_tarefas']))]
+    if pasta:
+        import politica
+        if politica.alto(o, eo):
+            faltas, falhas, rv = politica.exigencias(estado, P.Plano(C.arquivo_plano(pasta)), fps,
+                                                      eo.get('baseline', {}), o['id'])
+            partes.append('risco alto')
+            if faltas:
+                partes.append('pendente: ' + ', '.join(faltas))
+            if falhas:
+                partes.append('falhas: ' + ', '.join(e['id'] for e in falhas))
     for repo in sorted(eo.get('baseline', {})):
         frescas = [e for e in T.execucoes_frescas(estado, repo, fps.get(repo)) if e['tipo'] == 'teste']
         partes.append('testes %s: %s' % (repo, 'frescos ✅' if frescas else 'não rodados sobre o código atual'))
@@ -406,7 +425,8 @@ def metricas_dados(estado, p, com_linhas=True):
         impl = max(ativo - conf, 0.0)
         ini, fim = _t(eo.get('iniciada_em')), _t(eo.get('fechada_em')) or agora
         wall = (fim - ini).total_seconds() / 3600.0 if ini else None
-        commits = sum(len(tk.get('commits', [])) for tk in (eo.get('tarefas') or {}).values())
+        commits = len({(c.get('repo'), c['hash']) for tk in (eo.get('tarefas') or {}).values()
+                       for c in tk.get('commits', [])})
         linhas = _linhas_de_producao(estado, oid) if com_linhas else None
         achados, escapados = defeitos_da_onda(estado, oid, m)
         muts = m['mutantes_novos'] + m['mutantes_reconfirmados']

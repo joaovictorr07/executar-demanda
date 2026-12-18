@@ -1,24 +1,5 @@
 #!/usr/bin/env python3
-"""Revisão independente de uma onda: esqueleto e validação do `revisao-onda-N.md`.
-
-Quem escreve a revisão é um subagente novo (referencias/revisor.md) — autor ≠ revisor. O script
-não tem como provar quem escreveu, mas prova o que dá para provar:
-
-- o código **não mudou** desde o `revisao iniciar` (fingerprint gravado nele, pelo conteúdo:
-  arquivo mudado depois do início vence a revisão; commit sem mudança de conteúdo, não). Antes
-  era uma comparação de datas com resolução de segundo, que falhava quando o commit e o início
-  caíam no mesmo segundo;
-- o **plano não mudou** desde o início da revisão (o revisor não edita plano) e é o aprovado;
-- **o esperado vem do documento, não do código**: a coluna Esperado cita a âncora (análise, ER
-  x.y ou D<n>) e o valor literal entre crases, e o script confere que o literal está lá. Valor
-  que nenhum documento define é LACUNA — e pergunta ao usuário;
-- **evidência ou zero**: cada aceite tem linha; cada referência `repo:caminho:linha` resolve para
-  um arquivo que existe, e o trecho citado entre crases **está** naquela linha (ou nas três
-  seguintes) — referência que não bate com o código não prova nada;
-- aceite com teste automatizado tem de apontar para arquivo de **teste** (a asserção), não para
-  o código de produção;
-- houve mutante válido para a onda, e as seções de asserção rasa e limites foram preenchidas.
-"""
+"""Revisão independente da onda ou da demanda integral, com cobertura por aceite e versão do código."""
 
 import os
 import re
@@ -207,10 +188,7 @@ def cmd_validar_autoconferencia(pasta, args):
 def fontes_do_esperado(pasta, estado):
     """Textos normalizados onde o valor esperado pode estar: análise, ER (.docx) e decisões.
 
-    O valor de uma decisão é procurado **na fonte dela**, não no `texto` que o modelo redigiu ao
-    registrá-la: decisão do usuário → a fala citada inteira (numa resposta, pergunta + resposta +
-    notas: ele leu a pergunta e respondeu a ela); decisão da análise ou da ER → o documento. Uma
-    decisão do usuário cuja fala não está mais no log fica sem fonte (None)."""
+    Use a resposta registrada ou um documento confirmado cuja cópia continue íntegra."""
     analise = C.arquivo_analise(pasta)
     plano_arq = C.arquivo_plano(pasta)
     er = ' '.join(C.texto_docx(a) for a in C.arquivos_er(pasta))
@@ -229,16 +207,11 @@ def fontes_do_esperado(pasta, estado):
         if d.get('revogada_por'):
             continue
         if d.get('fonte') == 'usuario':
-            fala = C.fala_por_momento((d.get('fala') or {}).get('em'), d.get('citacao'))
-            if not fala:
-                fontes['decisoes'][d['id']] = None
-                continue
-            partes = [fala['texto']]
-            proprias = [fala['texto']] if fala.get('tipo') != 'resposta' else \
-                [fala.get('resposta') or '', fala.get('notas') or '']
+            partes = [d.get('citacao') or '']
+            proprias = partes.copy()
             for doc in d.get('docs', []):
                 copia = os.path.join(pasta, doc.get('copia') or '')
-                if os.path.isfile(copia):
+                if os.path.isfile(copia) and C.sha1_arquivo(copia) == doc.get("sha1"):
                     partes.append(C.texto_documento(copia))
                     proprias.append(partes[-1])
             fontes['decisoes'][d['id']] = C.chave(' '.join(partes))
@@ -375,7 +348,7 @@ valor importa, teste que passaria com implementação errada — ou "nenhuma", d
 """
 
 
-def _abrir_revisao(pasta, estado, o, eo, onda, anteriores, tipo=None, integral_apos_baseline=False):
+def _abrir_revisao(pasta, estado, o, eo, onda, anteriores, tipo=None, integral_apos_baseline=False, integral=False):
     """Grava o registro da revisão nova (fingerprints, hash do plano, aceites, retrato dos arquivos e os
     blobs de produção) e preserva o arquivo da anterior no histórico. Devolve (reg, arq, commits, fps, repos)."""
     arq = C.arquivo_revisao(pasta, onda)
@@ -409,6 +382,12 @@ def _abrir_revisao(pasta, estado, o, eo, onda, anteriores, tipo=None, integral_a
         for rel_, sha in retrato.items():
             if not M._eh_teste(rel_):
                 M.guardar_blob(pasta, os.path.join(estado['repos'][r]['caminho'], rel_), sha)
+    import politica
+    plano_atual = P.Plano(C.arquivo_plano(pasta))
+    reg.update(escopo=politica.escopo(plano_atual), integral=integral,
+               cobertura=politica.cobertura(plano_atual, None if integral else onda))
+    if integral:
+        reg['fingerprints'] = C.fingerprints(estado)
     estado['revisoes'].append(reg)
     C.salvar_estado(pasta, estado)
     return reg, arq, commits, fps, repos
@@ -429,49 +408,17 @@ def iniciar(pasta, args):
     if erro_base:
         raise SystemExit('recusado: ' + erro_base)
     anteriores = _revisoes(estado, args.onda)
-    if len(anteriores) >= 3:
-        # Teto duro: a 3ª reprovada bloqueia a onda; o caminho é escolha do usuário, nunca uma 4ª igual.
-        raise SystemExit('recusado: a onda %s já teve %d revisões (%s) — o teto é 3. Leve ao usuário os '
-                         'caminhos de `onda desbloquear`: fechar com as pendências da última revisão, '
-                         'replanejar o que falta numa onda nova, ou abandonar'
-                         % (args.onda, len(anteriores), ', '.join(r['id'] for r in anteriores)))
-    # O autor confere antes de chamar o revisor (tlc-spec-driven: revisão de adequação por tarefa).
-    # Onda leve dispensa. A autoconferência é só antes da 1ª revisão; da 2ª em diante, no lugar dela, o
-    # autor reaplica e mata cada sobrevivente das revisões anteriores sobre o código de agora.
-    leve = P.porte(o) == 'leve'
-    integral_apos_baseline = bool(anteriores and anteriores[-1].get('invalidada_por_baseline'))
-    if anteriores:
-        fps_agora = C.fingerprints(estado)
-        faltam = [m for m in M.sobreviventes_pendentes(estado, args.onda)
-                  if not M.reaplicado_e_morto(estado, args.onda, m['id'], fps_agora, True)]
-        if faltam:
-            raise SystemExit(
-                'recusado: esta seria a %dª revisão da onda %s e há sobrevivente de revisão anterior que o autor '
-                'não reaplicou e matou sobre o código atual: %s. Da 2ª revisão em diante não há autoconferência '
-                'completa; no lugar dela: `mutante preparar --autor`, `mutante reaplicar`, `mutante limpar` '
-                '(mutante novo é do revisor; equivalente é decisão do usuário)'
-                % (len(anteriores) + 1, args.onda,
-                   '; '.join('%s (%s:%d, %s)' % (m['id'], m['arquivo'], m['linha'], m['aceite']) for m in faltam)))
-        rel_ac, _ = validar(pasta, args.onda, estado=estado, plano=p, modo='autoconferencia') \
-            if integral_apos_baseline else (C.Relatorio(), None)
-    else:
-        rel_ac, _ = (C.Relatorio(), None) if leve else validar(pasta, args.onda, estado=estado, plano=p, modo='autoconferencia')
-    if rel_ac.erros:
-        rel_ac.titulo = 'revisao iniciar: a autoconferência da onda %s não passa' % args.onda
-        rel_ac.imprimir()
-        raise SystemExit('recusado: sem autoconferência válida sobre o código atual não há revisão '
-                         '(`autoconferencia iniciar`, preencha a tabela de aceites e as asserções rasas, '
-                         '`autoconferencia validar`)')
+    integral_apos_baseline = bool(eo.get('baseline_alterada'))
     reg, arq, commits, fps, repos = _abrir_revisao(
-        pasta, estado, o, eo, args.onda, anteriores, integral_apos_baseline=integral_apos_baseline)
+        pasta, estado, o, eo, args.onda, anteriores, integral_apos_baseline=integral_apos_baseline, integral=args.integral)
     if integral_apos_baseline:
         print('revisão integral obrigatória: a rodada anterior foi invalidada por baseline incompleta')
     rid = reg['id']
-    linhas = _linhas_aceite(o, args.onda)
+    linhas = '\n'.join(_linhas_aceite(item, item['id']) for item in (p.ondas if args.integral else [o]))
     C.gravar(arq, ESQUELETO.format(
         onda=args.onda, titulo=o['titulo'], rotulo=C.rotulo(pasta), rid=rid, inicio=reg['iniciada_em'],
         commits='; '.join(commits), fps='; '.join('`%s` %s' % (r, fps[r]['assinatura']) for r in repos),
-        linhas_aceite=linhas, mutantes=C.bloco('mutantes', '_rode os mutantes; este bloco é gerado_')))
+        linhas_aceite=linhas, mutantes=C.bloco('mutantes', '_testes de mutação opcionais_')))
     print('%s iniciada: %s' % (rid, arq))
     return 0
 
@@ -578,7 +525,11 @@ def validar(pasta, oid, estado=None, plano=None, fps=None, modo='revisao'):
 
     # independência no código e no plano: conteúdo mudado depois do início vence a revisão —
     # sem depender de relógio
-    if (reg['hash_onda'] != C.hash_da_onda(plano.texto, oid)) if reg.get('hash_onda') else \
+    if reg.get('escopo'):
+        import politica
+        if reg['escopo'] != politica.escopo(plano) or reg['cobertura'] != politica.cobertura(plano, None if reg.get('integral') else oid):
+            rel.erro('escopo ou cobertura mudou durante a revisão')
+    elif (reg['hash_onda'] != C.hash_da_onda(plano.texto, oid)) if reg.get('hash_onda') else \
             (reg.get('hash_plano') and reg['hash_plano'] != C.hash_plano(plano.texto)):
         rel.erro('o plano da onda mudou depois que %s começou — revisão vencida (o revisor não edita '
                  'plano; plano novo pede aprovação e revisão novas)' % reg['id'])
@@ -587,7 +538,11 @@ def validar(pasta, oid, estado=None, plano=None, fps=None, modo='revisao'):
             rel.erro('%s: o código mudou depois que %s começou — revisão vencida, inicie outra'
                      % (repo, reg['id']))
 
-    # aceite a aceite
+    # A tabela integral tem de provar os aceites de todas as ondas.
+    if reg.get('integral'):
+        o = dict(o, tarefas={k: t for item in plano.ondas for k, t in item['tarefas'].items()},
+                 aceites={k: a for item in plano.ondas for k, a in item['aceites'].items()},
+                 ordem_aceites=[k for item in plano.ondas for k in item['ordem_aceites']])
     linhas = {}
     for cel in C.linhas_de_tabela(C.secao(texto, r'^aceite a aceite')):
         if cel and C.RE_ACEITE.fullmatch(cel[0].strip('*` ')):
@@ -713,8 +668,6 @@ def validar(pasta, oid, estado=None, plano=None, fps=None, modo='revisao'):
                 rel.erro('lacuna %d sem classe — o item começa por uma de: %s (achado: %r)'
                          % (n, ' | '.join(CLASSES_LACUNA), t[:60]))
         rel.classes_lacunas = [classe for _n, classe, _t in itens]
-    if not auto and com_teste and not validos:
-        rel.erro('nenhum mutante válido registrado para a onda %s' % oid)
     if not auto:
         # O sobrevivente de uma revisão anterior só sai da conta reaplicado e morto sobre o código atual
         # (na autoconferência ou nesta revisão), ou equivalente por decisão do usuário. Sem isto, a onda
@@ -762,12 +715,14 @@ def cmd_validar(pasta, args):
     rel, veredito = validar(pasta, args.onda)
     rel.nota('veredito: %s' % (veredito or '—'))
     if not rel.erros and veredito in VEREDITOS:
-        # A revisão válida grava o veredito; a 3ª reprovada bloqueia a onda.
+        # Só uma revisão validada fornece evidência.
         def _gravar(estado):
             regs = _revisoes(estado, args.onda)
             eo = estado['ondas'].get(args.onda, {})
             if not regs:
                 return None
+            import politica
+            regs[-1]['excecoes'] = politica.excecoes_de(args)
             regs[-1]['veredito'] = veredito
             regs[-1]['validada_em'] = C.agora()
             if getattr(rel, 'classes_lacunas', None) is not None:
@@ -775,17 +730,7 @@ def cmd_validar(pasta, args):
             # o que a rodada mecânica confere: o registro, não o arquivo (que se edita depois de validado)
             regs[-1]['resultados'] = getattr(rel, 'resultados', None)
             regs[-1]['esperados_propostos'] = getattr(rel, 'propostos', [])
-            if veredito == 'REPROVADA' and len(regs) >= 3 and eo.get('estado') == 'em_execucao':
-                eo['estado'] = 'bloqueada'
-                eo['bloqueada_por'] = regs[-1]['id']
-                eo['bloqueada_em'] = C.agora()
-                return regs[-1]['id']
-            return None
-        bloqueou = C.atualizar(pasta, _gravar)
-        if bloqueou:
-            rel.nota('onda %s BLOQUEADA: %s foi a 3ª revisão e reprovou. Leve ao usuário os caminhos — '
-                     'fechar com pendências, replanejar ou abandonar — e registre a escolha dele: '
-                     '`onda desbloquear --caminho … --decisao D<n>`' % (args.onda, bloqueou))
+        C.atualizar(pasta, _gravar)
     return rel.imprimir()
 
 

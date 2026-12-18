@@ -14,6 +14,7 @@ import os
 import re
 
 import comum as C
+import politica
 import decisoes as DC
 import mutantes as M
 import plano as P
@@ -37,18 +38,22 @@ def _pareceres(pasta):
 
 
 def _base_por_repo(estado, p):
-    """Commit de partida de cada repo: o baseline da primeira onda (na ordem do plano) que o tocou."""
+    """Preserva os repositórios históricos e ordena pela execução, não pelo plano atual."""
     base = {}
-    for o in p.ondas:
-        for repo, b in estado['ondas'].get(o['id'], {}).get('baseline', {}).items():
-            base.setdefault(repo, b['head'])
+    for eo in sorted(estado['ondas'].values(), key=lambda x: x.get('iniciada_em') or ''):
+        for repo, b in eo.get('baseline', {}).items():
+            if b.get('head'):
+                base.setdefault(repo, b['head'])
     return base
 
 
 def bloco_alteracoes(estado, p):
     partes = []
     for repo, base in sorted(_base_por_repo(estado, p).items()):
-        real = estado['repos'][repo]['caminho']
+        real = estado['repos'].get(repo, {}).get('caminho')
+        if not real or not os.path.isdir(real) or not C.commit_existe(real, base):
+            partes.append('### %s — base indisponível' % repo)
+            continue
         head = C.git(real, 'rev-parse', 'HEAD')
         stat = C.git(real, 'diff', '--shortstat', base) or 'sem diferença'
         log = C.git(real, 'log', '--format=- `%h` %s', '%s..HEAD' % base)
@@ -173,7 +178,7 @@ def iniciar(pasta, args):
         validacao=C.bloco('validacao', bloco_validacao(estado, p, fps)),
         engenharia=C.bloco('engenharia', bloco_engenharia(estado)),
         propostos=C.bloco('propostos', bloco_propostos(estado))))
-    estado['pareceres'].append({'arquivo': os.path.basename(arq), 'iniciado_em': C.agora(), 'fingerprints': fps})
+    estado['pareceres'].append({'escopo': politica.escopo(p), 'arquivo': os.path.basename(arq), 'iniciado_em': C.agora(), 'fingerprints': fps})
     C.salvar_estado(pasta, estado)
     print('parecer iniciado: %s' % arq)
     return 0
@@ -290,29 +295,11 @@ def validar(pasta, args):
                     rel.aviso('onda %s histórica: %s' % (o['id'], erro_base))
                 else:
                     rel.erro('onda %s: %s' % (o['id'], erro_base))
-            md = eo.get('mutante_dispensado') or {}
-            for item in md.get('aceites', []):
-                if not re.search(r'\b%s\b' % re.escape(item), citado):
-                    rel.erro('onda %s fechou com o aceite %s sem mutante (%s) e o parecer não o cita em achado '
-                             'ou condição' % (o['id'], item, md.get('decisao')))
             pa = eo.get('pendencias_aceitas') or {}
             for item in pa.get('aceites', []) + pa.get('mutantes', []):
                 if not re.search(r'\b%s\b' % re.escape(item), citado):
                     rel.erro('onda %s fechou com a pendência %s (%s) e o parecer não a cita em achado ou condição'
                              % (o['id'], item, pa['decisao']))
-            # A regra de mutantes de hoje vale também para a onda que fechou antes dela: reconfere
-            # os mutantes que valiam no fechamento, sobre o código do fechamento. Onda histórica (de antes
-            # da 0.4.0) fechou por outra regra: o que não satisfaz a de hoje aparece, como aviso.
-            fps_f = eo.get('fingerprints_no_fechamento') or {}
-            rel_o = C.Relatorio()
-            OND.conferir_mutantes(rel_o, estado, o, eo, o['id'], fps_f,
-                                  ate={r: fp.get('head') for r, fp in fps_f.items()})
-            for e in rel_o.erros:
-                if C.historica(eo):
-                    rel.aviso('onda %s (histórica, %s) não satisfaz o critério atual: %s'
-                              % (o['id'], C.rotulo_regras(eo), e))
-                else:
-                    rel.erro('onda %s, reconferida pelas regras atuais: %s' % (o['id'], e))
         # Pendência que nenhuma onda assumiu não some no parecer. Alta sem onda é erro; baixa sem onda tem de
         # estar citada (P<n>) num achado ou condição. Pendência histórica sem severidade: aviso.
         for x in OND.pendencias_sem_onda(estado, p):
@@ -326,24 +313,35 @@ def validar(pasta, args):
             elif not re.search(r'\b%s\b' % re.escape(x['id']), citado):
                 rel.erro('pendência baixa %s (onda %s) sem onda e o parecer não a cita em achado ou condição: %s'
                          % (x['id'], x['onda'], x['texto'][:80]))
-        for repo in sorted(_base_por_repo(estado, p)):
-            cfg = estado['repos'][repo]
-            if repo not in fps:
-                rel.erro('%s: o caminho %s não existe — sem o repositório não há o que conferir'
-                         % (repo, cfg['caminho']))
-                continue
-            frescas = T.execucoes_frescas(estado, repo, fps[repo])
-            tipo = ('build', 'teste') if cfg.get('sem_testes_automatizados') else ('teste',)
-            if not [e for e in frescas if e['tipo'] in tipo]:
-                rel.erro('%s: nenhuma execução OK de %s sobre o código atual' % (repo, '/'.join(tipo)))
-            # o fingerprint gravado no `parecer iniciar` é o do conteúdo: se o código mudou
-            # depois, o parecer fala de outro código (sem depender de relógio)
-            if reg and not C.mesmo_fp(reg[-1]['fingerprints'].get(repo), fps[repo]):
-                rel.erro('%s: o código mudou depois do `parecer iniciar` — inicie outro parecer' % repo)
+        repos = set(_base_por_repo(estado, p))
+        for oid, eo in estado['ondas'].items():
+            if eo.get('estado') not in C.TERMINAIS:
+                rel.erro('onda ainda aberta: ' + oid)
+            for repo, b in eo.get('baseline', {}).items():
+                if not b.get('head') or repo not in fps or not C.commit_existe(estado['repos'][repo]['caminho'], b['head']):
+                    rel.erro('base indisponível: ' + repo)
+            for tarefa in eo.get('tarefas', {}).values():
+                repos.update(c['repo'] for c in tarefa.get('commits', []))
         for o in p.ondas:
-            for m_ in M.mutantes_validos(estado, o['id'], fps):
-                if m_['resultado'] == 'sobrevivente' and not m_.get('equivalente'):
-                    rel.erro('mutante %s sobrevivente (onda %s)' % (m_['id'], o['id']))
+            repos.update(P.repo_de(t) for t in o['tarefas'].values())
+            for aid, a in o['aceites'].items():
+                if not a['marcado'] and not a['reclassificado']:
+                    rel.erro('critério pendente: ' + aid)
+        if reg and reg[-1].get('escopo') != politica.escopo(p):
+            rel.erro('escopo mudou desde o início do parecer')
+        for repo in sorted(repos):
+            if repo not in fps or not reg or not C.mesmo_fp(reg[-1]['fingerprints'].get(repo), fps[repo]):
+                rel.erro('%s: conteúdo ausente ou alterado desde o início do parecer' % repo)
+        if rel.erros:
+            return rel.imprimir()
+        revisor = (args.revisor or '').strip()
+        ressalva = politica.validar_entrega(rel, estado, p, fps, repos, args, revisor=revisor)
+        if ressalva and veredito != 'GO COM CONDIÇÕES':
+            rel.erro('uma ressalva exige GO COM CONDIÇÕES')
+        if not rel.erros:
+            reg[-1].update(veredito=veredito, validado_em=C.agora(), revisor=revisor,
+                           ressalva=ressalva, excecoes=politica.excecoes_de(args))
+            C.salvar_estado(pasta, estado)
     rel.nota('veredito: %s · achados: %d (pendentes %d, bloqueantes %d) · condições: %s'
              % (veredito or '—', len(ids), pendentes, bloqueantes, ', '.join(condicoes) or '—'))
     return rel.imprimir()

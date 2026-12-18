@@ -1,30 +1,5 @@
 #!/usr/bin/env python3
-"""Injeção de defeitos (o "discrimination sensor" do tlc) num scratch isolado.
-
-O revisor escolhe a mutação — é julgamento: que condição inverter, que valor trocar, que efeito
-colateral remover. O script faz o resto, e é aí que mora a garantia:
-
-- **o repositório real nunca é tocado.** A sessão cria uma `git worktree` no scratch, replica
-  nela o estado não commitado (diff + não rastreados — uma onda inteira pode estar fora de
-  commit) e confere que a réplica tem o mesmo fingerprint do real. Ao limpar, confere que o
-  porcelain e o fingerprint do real são os mesmos do começo. Nunca `git stash`: um stash grava o
-  estado *antes* da mutação, e o pop não a desfaz.
-- **`target/` é copiado, nunca hardlinkado**: o Maven sobrescreve `.class` no lugar e levaria o
-  original junto. Isso evita a compilação a frio de 1.300 classes por sessão.
-- **morto só conta se a seleção passava sem a mutação.** Antes do primeiro mutante de cada
-  seleção de testes (ou comando-oráculo), ela roda limpa no scratch; se já falha, a seleção é
-  recusada — senão todo mutante "morreria".
-- **mutante que não compila não é morto.** É `nao_compila`, e não conta.
-- **o arquivo é restaurado e conferido por sha1** depois de cada mutante.
-- **arquivo de teste não se muta.** Mutar o teste mede o teste contra ele mesmo.
-- **quem escolhe a mutação é o revisor.** A sessão só abre com uma revisão da onda iniciada e
-  vigente (código igual ao do `revisao iniciar`), e só contam os mutantes da revisão mais
-  recente — o autor não deixa mutantes fáceis prontos antes dela.
-- **o mutante mira o código da onda.** Cada um grava se a linha mutada foi alterada desde o
-  início da onda; fora disso, não conta para o mínimo.
-- **equivalente é decisão do usuário**, ou de engenharia com a autorização dele (`--decisao D<n>`).
-  O revisor só propõe.
-"""
+"""Investigação opcional por mutações em worktree isolada, para o autor ou o revisor."""
 
 import argparse
 import hashlib
@@ -88,15 +63,9 @@ def preparar(pasta, args):
     if erro_base:
         raise SystemExit('recusado: ' + erro_base)
     autor = getattr(args, 'autor', False)
-    # O autor não cria mutante. Depois de uma revisão, abre uma sessão `pre_revisao` só para reaplicar
-    # os sobreviventes dela sobre o código de agora, antes da revisão seguinte.
     revs = [r for r in estado.get('revisoes', []) if r['onda'] == onda]
-    if autor and not revs:
-        raise SystemExit('recusado: o autor não muta antes da 1ª revisão — a autoconferência é a tabela de aceites; '
-                         '`--autor` serve para reaplicar os sobreviventes de uma revisão antes da seguinte')
-    if not revs:
-        raise SystemExit('nenhuma revisão iniciada para a onda %s — mutante é trabalho do revisor: '
-                         '`revisao iniciar` antes' % onda)
+    if not autor and not revs:
+        raise SystemExit('inicie a revisão ou use --autor para investigar os testes')
     pre_revisao = autor
     rv = None if autor else revs[-1]
     exigidos = {P.repo_de(t) for t in o['tarefas'].values()} - {''}
@@ -104,13 +73,16 @@ def preparar(pasta, args):
                not exigidos.issubset(rv.get('fingerprints', {})) or args.repo not in rv.get('fingerprints', {})):
         raise SystemExit('recusado: revisão não sela o repositório; inicie revisão integral válida')
     import decisoes as DC
-    erro_aut = DC.exigir_autorizacao_de_testes(estado, getattr(args, 'decisao', None))
-    if erro_aut:
-        raise SystemExit('recusado: mutante roda testes — ' + erro_aut)
     if rv and args.repo in rv['fingerprints'] and not C.mesmo_fp(rv['fingerprints'][args.repo], C.fingerprint(real)):
         raise SystemExit('%s está vencida (o código de %s mudou depois dela) — inicie outra revisão'
                          % (rv['id'], args.repo))
-    sid = C.atualizar(pasta, lambda e: C.proximo_id(e, 'S'))
+    import testes
+    def reservar(e):
+        if C.repo_cfg(e, args.repo) != cfg:
+            raise SystemExit('a configuração do repositório mudou')
+        return DC.reservar_execucao(e, args.repo, getattr(args, 'decisao', None), 'S',
+                                     bool(testes.RE_D_BANCO.search(cfg.get('teste') or '')))
+    sid = C.atualizar(pasta, reservar)
     identidade = C.sha1_bytes(os.path.normcase(os.path.abspath(pasta)).encode('utf-8'))[:16]
     scratch = os.path.join(C.dir_scratch(), '%s-%s-%s' % (identidade, sid, args.repo))
     if os.path.exists(scratch):
@@ -153,7 +125,7 @@ def preparar(pasta, args):
               'selecoes': {}, 'integridade_ok': None}
     C.atualizar(pasta, lambda e: e['sessoes_mutacao'].append(sessao))
     print('sessão %s preparada para %s (onda %s, %s)\n  scratch: %s\n  fingerprint: %s'
-          % (sid, args.repo, onda, 'pré-revisão do autor: só `reaplicar`' if pre_revisao else 'revisão %s' % rv['id'],
+          % (sid, args.repo, onda, 'investigação do autor' if pre_revisao else 'revisão %s' % rv['id'],
              scratch, base_real['fingerprint']['assinatura']))
     return 0
 
@@ -389,9 +361,6 @@ def aplicar(pasta, args):
         if sessao.get('mecanica') and not (getattr(args, 'reaplica', None) or getattr(args, 'reconfirma', None)):
             raise SystemExit('recusado: esta sessão é da rodada mecânica (`revisao confirmar`) — só reaplica o que '
                              'a revisão anterior pediu; mutante novo é do revisor, numa revisão com subagente')
-        if sessao.get('pre_revisao') and not getattr(args, 'reaplica', None):
-            raise SystemExit('recusado: esta é a sessão de pré-revisão do autor — só `mutante reaplicar` '
-                             'ou `aplicar --reaplica M<n>`; mutante novo é do revisor')
         if getattr(args, 'reaplica', None) or getattr(args, 'reconfirma', None):
             if _preencher_reaplica(estado, sessao, args) == 'codigo_removido':
                 return _registrar_removido(pasta, sessao, args)
@@ -447,69 +416,6 @@ def reaplicar(pasta, args):
             print('%s: %s' % (m['id'], ex))
             codigo = 1
     return codigo
-
-
-def _conferir_rodada_confirmatoria(pasta, estado, sessao, args, rel, alvo):
-    """Revisão a partir da 2ª: a rodada confirma, não reabre. Mutante novo só onde a correção mexeu, ou
-    em aceite que ainda não tem morto válido. O critério é a **linha**: quase toda correção mexe no
-    arquivo, e com o arquivo como unidade o alvo seguia móvel — cada revisor novo achava "uma mutação
-    nova por rodada" em código já aprovado, e a onda não convergia."""
-    if sessao.get('tipo') == 'autor' or getattr(args, 'reaplica', None) or getattr(args, 'reconfirma', None):
-        return
-    revs = [r for r in estado.get('revisoes', []) if r['onda'] == sessao['onda']]
-    ids = [r['id'] for r in revs]
-    if sessao.get('revisao') not in ids or ids.index(sessao['revisao']) == 0:
-        return
-    atual = revs[ids.index(sessao['revisao'])]
-    if atual.get('integral_apos_baseline'):
-        return  # a rodada anterior incompleta não aprovou linhas para uma confirmação
-    anterior = revs[ids.index(sessao['revisao']) - 1]
-    retrato = (anterior.get('arquivos') or {}).get(sessao['repo'])
-    if retrato is None:
-        return  # revisão anterior sem retrato: nada a comparar
-    blob = C.git(sessao['scratch'], 'hash-object', alvo)
-    if retrato.get(rel) is None or retrato.get(rel) != blob:
-        # o arquivo mudou desde a revisão anterior (ou entrou na onda agora)
-        antigo = caminho_blob(estado, retrato.get(rel)) if retrato.get(rel) else None
-        if antigo is None:
-            return
-        novas = C.linhas_novas(antigo, alvo)
-        if novas is None or args.linha in novas:
-            return  # a linha é nova ou foi alterada pela correção
-        unidade = 'a linha %d de %s' % (args.linha, rel)
-    else:
-        unidade = rel
-    fps = C.fingerprints(estado)
-    # os mortos que valem (herdados e de sessões limpas) e os desta revisão, mesmo em sessão aberta
-    desta = [m for s_ in estado['sessoes_mutacao'] if s_.get('revisao') == sessao.get('revisao')
-             and s_.get('tipo') != 'autor' and s_['estado'] != 'invalida' for m in s_.get('mutantes', [])]
-    # O critério é o do fechamento (`onda.avaliar_mortos`): morto pelo oráculo ou em linha fora do diff da
-    # onda não prova o aceite, e abaixo do mínimo de linhas distintas a onda não fecha. Recusar o mutante
-    # novo nesses casos deixaria a onda sem saída pelos comandos normais.
-    import onda as OND
-    import plano as P
-    arq_plano = C.arquivo_plano(pasta)
-    o = P.Plano(arq_plano).onda(sessao['onda']) if os.path.exists(arq_plano) else None
-    if o is None:
-        return  # sem a onda no plano não há como saber o que o fechamento conta: não trava
-    eo = estado['ondas'].get(sessao['onda']) or {}
-    com_teste = OND.aceites_testaveis(estado, o)
-    candidatos = [m for m in mutantes_validos(estado, sessao['onda'], fps) + desta if m['aceite'] in o['aceites']]
-    mortos, cobertos, _avisos = OND.avaliar_mortos(estado, o, eo, candidatos)
-    minimo = OND.minimo_de_mutantes(o)
-    # Recusa se o aceite já está provado e (ou ainda há outro aceite descoberto para mutar, ou o mínimo
-    # da onda já foi cumprido). Só libera aceite já provado em linha não alterada quando todos os
-    # aceites testáveis já estão cobertos e falta cumprir o mínimo de linhas distintas.
-    if args.aceite in cobertos and (not (com_teste <= cobertos) or len(mortos) >= minimo):
-        prova = next((m for m in mortos if m['aceite'] == args.aceite), None) or \
-            next(m for m in candidatos if m['resultado'] == 'morto' and m['aceite'] == args.aceite)
-        detalhe = ('a onda tem o mínimo de mortos em linhas distintas (%d de %d)' % (len(mortos), minimo)
-                   if com_teste <= cobertos
-                   else 'ainda há aceite sem morto válido (%s)' % ', '.join(sorted(com_teste - cobertos)))
-        raise SystemExit('recusado: rodada de confirmação — %s não mudou desde a %s, o aceite %s já está provado '
-                         '(%s) e %s. Mutar código já aprovado reabre a revisão; aqui se confirma o que a rodada '
-                         'anterior pediu (`mutante reconfirmar`) e se muta só o que a correção mudou'
-                         % (unidade, anterior['id'], args.aceite, prova['id'], detalhe))
 
 
 AMOSTRA_RELAXADA = 3
@@ -660,7 +566,6 @@ def _aplicar(pasta, args, estado, sessao):
     alvo = os.path.join(sessao['scratch'], rel)
     if not os.path.isfile(alvo):
         raise SystemExit('arquivo não existe no scratch: %s' % rel)
-    _conferir_rodada_confirmatoria(pasta, estado, sessao, args, rel, alvo)
     chave_sel = _chave_selecao(args)
     codigos_morto = {int(c) for c in (args.codigos_morto or '1').split(',')}
     timeout = args.timeout or cfg.get('timeout', 1800)

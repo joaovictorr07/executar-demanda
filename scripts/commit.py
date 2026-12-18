@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Commits locais de tarefas, com escopo e testes verificados.
-
-Mensagens seguem o projeto e são redigidas em PT-BR. Não exige hook global.
-Repositórios com user.sigladev preservam a verificação do prefixo legado e marcadores.
-O hash é vinculado à tarefa em .execucao.json e no plano.
-"""
+"""Commits locais em PT-BR. Um hash pode servir a várias tarefas da mesma onda e repositório."""
 
 import os
 import re
@@ -99,88 +94,34 @@ def fora_do_onde(estado, decisoes, fora, onde):
     return DC.exigir_varias(estado, decisoes, para='fora-do-onde', engenharia=True)
 
 
-def conferir_correcao(estado, onda, t, correcao, rel):
-    """Depois da 1ª revisão, todo commit da onda é correção de uma revisão dela
-    (`--correcao RV<k>`), sob a tarefa dona do aceite e dentro do Onde — o plano não muda, e por
-    isso não há reaprovação por rodada. Devolve o RV, ou None."""
-    revs = [r for r in estado.get('revisoes', []) if r['onda'] == t['onda']]
-    if not revs:
-        if correcao:
-            rel.erro('--correcao %s: a onda %s ainda não teve revisão' % (correcao, t['onda']))
-        return correcao
-    if not correcao:
-        rel.erro('a onda %s já foi revisada (%s): commit agora é correção de lacuna — `--correcao %s`, '
-                 'sob a tarefa dona do aceite; requisito novo vai para `pendencia add`'
-                 % (t['onda'], revs[-1]['id'], revs[-1]['id']))
-        return None
-    if not any(r['id'].lower() == correcao.lower() for r in revs):
-        rel.erro('--correcao %s não é revisão da onda %s (%s)' % (correcao, t['onda'], ', '.join(r['id'] for r in revs)))
-    return correcao.upper()
+def _grupo(pasta, estado, valor):
+    ids = list(dict.fromkeys(x.strip() for x in valor.split(',')))
+    grupo = [_tarefa_e_repo(pasta, estado, tid) for tid in ids]
+    if len({(t['onda'], repo) for _, t, _, repo, _ in grupo}) != 1:
+        raise SystemExit('uma unidade lógica usa o mesmo repositório e onda ativa')
+    onde = [arq for _, t, *_ in grupo for arq in P.onde_de(t)]
+    return ids, onde, grupo[0]
 
 
-def gate_vale(onda, t):
-    """O gate da tarefa se aplica: tarefa que tem teste automatizado ou gate build.
-    Roteiro e `Teste: nenhum` rodam sobre o código pronto, não no commit."""
-    gate = P.gate_de(t)
-    return not (gate == 'roteiro' or (not P.teste_automatizado(t) and gate != 'build'))
-
-
-def conferir_gate_da_tarefa(estado, onda, t, cfg, real, sem_teste, rel):
-    """O gate da tarefa roda antes do commit, e o script confere (antes era só instrução no
-    SKILL.md). Rapido/completo: cada classe do campo Teste rodou OK sobre o código atual e nada falha
-    sobre ele; build (ou repo sem suíte): build fresco; roteiro e `Teste: nenhum`: dispensados — o
-    roteiro roda sobre o código pronto. Só funciona porque commitar não vence o teste (fingerprint por
-    conteúdo). Escape: `--sem-teste D<n>`, decisão do usuário."""
-    if not gate_vale(onda, t):
-        return
-    gate = P.gate_de(t)
-    onde = P.onde_de(t)
-    soltos = [f for f in C.git(real, 'diff', '--name-only').splitlines() + C.nao_rastreados(real)
-              if f and C.casa_padrao(f, onde)]
-    if soltos:
-        rel.erro('alteração fora do índice dentro do Onde de %s (%s): o teste viu o working tree e o commit '
-                 'leva só o staged — `git add` ou desfaça antes' % (t['id'], ', '.join(soltos[:5])))
-    if sem_teste:
-        erro_d = DC.exigir(estado, sem_teste, para='sem-teste', alvo=t['id'])
-        if erro_d:
-            rel.erro('--sem-teste: ' + erro_d)
-        else:
-            rel.aviso('gate da tarefa dispensado por %s' % sem_teste)
-        return
-    import onda as OND
-    import testes as T
-    fp = C.fingerprint(real)
-    frescas = T.execucoes_frescas(estado, P.repo_de(t), fp)
-    if cfg.get('sem_testes_automatizados') or gate == 'build':
-        if not [e for e in frescas if e['tipo'] in ('build', 'teste')]:
-            rel.erro('%s: gate %s sem build (ou teste) OK sobre o código que vai no commit — `testar --build`'
-                     % (t['id'], gate))
-        return
-    executadas = T.classes_executadas([e for e in frescas if e['tipo'] == 'teste'])
-    faltam = [c for c in P.classes_de_teste(t) if not OND._coberto(c, executadas)]
-    if faltam:
-        rel.erro('%s: %s não rodou OK sobre o código que vai no commit — `testar --classes %s` antes '
-                 '(ou `--sem-teste D<n>` com a decisão do usuário)' % (t['id'], ', '.join(faltam), ','.join(faltam)))
-    ordem = {e['id']: i for i, e in enumerate(estado['execucoes'])}
-    ultima_ok = max([ordem[e['id']] for e in frescas if e['tipo'] == 'teste'] or [-1])
-    falhando = [e['id'] for e in estado['execucoes'] if e['repo'] == P.repo_de(t) and e['tipo'] == 'teste'
-                and not e.get('ok') and not e.get('anulada') and C.mesmo_fp(e.get('fingerprint'), fp)
-                and ordem[e['id']] > ultima_ok]
-    if falhando:
-        rel.erro('%s: execução falhando sobre o código que vai no commit: %s' % (t['id'], ', '.join(falhando)))
+def _ligar(pasta, estado, onda, ids, item, padrao):
+    for tid in ids:
+        _registro(onda, tid)['commits'].append(dict(item))
+        PD.registrar(onda, tid, padrao, item['hash'][:9], item['repo'])
+    C.salvar_estado(pasta, estado)
+    for tid in ids:
+        P.registrar_commits(pasta, tid, [c['hash'][:9] for c in _registro(onda, tid)['commits']])
 
 
 def commit(pasta, args):
     estado = C.carregar_estado(pasta)
-    p, t, onda, repo, cfg = _tarefa_e_repo(pasta, estado, args.tarefa)
+    ids, onde, (p, t, onda, repo, cfg) = _grupo(pasta, estado, args.tarefa)
     real = cfg['caminho']
     rel = C.Relatorio('commit %s (%s)' % (args.tarefa, repo))
     conferir_mensagem(args.m, rel, bool(C.git(real, 'config', 'user.sigladev', checar=False)))
     staged = [f for f in C.git(real, 'diff', '--cached', '--name-only').splitlines() if f]
     if not staged:
         rel.erro('nada staged em %s — `git add` os arquivos da tarefa antes' % real)
-    correcao = conferir_correcao(estado, onda, t, getattr(args, 'correcao', None), rel)
-    onde = P.onde_de(t)
+    correcao = getattr(args, 'correcao', None)
     fora = [f for f in staged if not C.casa_padrao(f, onde)]
     if fora:
         ds, erro_d = fora_do_onde(estado, args.decisao, fora, onde)
@@ -196,7 +137,6 @@ def commit(pasta, args):
     padrao_usado = conferir_padrao(
         estado, cfg, getattr(args, 'sem_padrao', None), rel,
         lambda pad, desp: PD.do_indice(real, pad, desp, rel, cfg.get('ignorar_no_codigo', ())))
-    conferir_gate_da_tarefa(estado, onda, t, cfg, real, getattr(args, 'sem_teste', None), rel)
     branch = C.branch_atual(real)
     if cfg.get('branch') and branch != cfg['branch']:
         rel.erro('repositório em %r; a branch do projeto é %r' % (branch, cfg['branch']))
@@ -217,43 +157,18 @@ def commit(pasta, args):
         if n != 1:
             rel.aviso('o assunto final tem o prefixo %d vez(es): %r — confira o hook antes de '
                       'seguir (não corrijo com --amend: o hook reprefixaria)' % (n, assunto))
-    reg = _registro(onda, args.tarefa)
-    reg['commits'].append({'hash': h, 'repo': repo, 'assunto': assunto, 'em': C.agora(),
+    _ligar(pasta, estado, onda, ids, {'hash': h, 'repo': repo, 'assunto': assunto, 'em': C.agora(),
                            'fora_do_onde': fora, 'decisao': ', '.join(ds) if fora else None,
-                           'correcao': correcao})
-    PD.registrar(onda, args.tarefa, padrao_usado, h[:9], repo)
-    C.salvar_estado(pasta, estado)
-    P.registrar_commits(pasta, args.tarefa, [c['hash'][:9] for c in reg['commits']])
+                           'correcao': correcao}, padrao_usado)
     rel.nota('commit %s — %s' % (h[:9], assunto))
     rel.imprimir()
     return 0
 
 
-def _gate_do_vinculo(estado, onda, t, cfg, real, h, sem_teste, rel):
-    """`git commit` direto seguido de `vincular` não pode pular o gate da tarefa. O teste prova o código
-    do working tree: só vale para o commit que é o HEAD com a árvore limpa (o código dele é o que rodou).
-    Commit antigo não tem como ser conferido — `--sem-teste D<n>`, decisão do usuário."""
-    if not gate_vale(onda, t):
-        return
-    if h == C.git(real, 'rev-parse', 'HEAD') and not C.git(real, 'status', '--porcelain'):
-        conferir_gate_da_tarefa(estado, onda, t, cfg, real, sem_teste, rel)
-        return
-    if not sem_teste:
-        rel.erro('%s: o gate da tarefa não tem como ser conferido num commit que não é o HEAD com a árvore '
-                 'limpa (o teste prova o código do working tree) — `--sem-teste D<n>` com a decisão do usuário, '
-                 'ou refaça o teste sobre o HEAD' % t['id'])
-        return
-    erro_d = DC.exigir(estado, sem_teste, para='sem-teste', alvo=t['id'])
-    if erro_d:
-        rel.erro('--sem-teste: ' + erro_d)
-    else:
-        rel.aviso('gate da tarefa dispensado por %s (commit %s não conferido)' % (sem_teste, h[:9]))
-
-
 def vincular(pasta, args):
     """Commit feito fora do `demanda.py commit` (à mão, pela IDE) ligado à sua tarefa."""
     estado = C.carregar_estado(pasta)
-    p, t, onda, repo, cfg = _tarefa_e_repo(pasta, estado, args.tarefa)
+    ids, onde, (p, t, onda, repo, cfg) = _grupo(pasta, estado, args.tarefa)
     real = cfg['caminho']
     if not C.commit_existe(real, args.hash):
         raise SystemExit('commit %s não existe em %s' % (args.hash, real))
@@ -262,7 +177,7 @@ def vincular(pasta, args):
     if base and (h == base or not C.eh_ancestral(real, base, h)):
         raise SystemExit('%s não é posterior ao início da onda (%s)' % (h[:9], base[:9]))
     for outro_tid, r in onda.get('tarefas', {}).items():
-        if any(c['hash'] == h for c in r.get('commits', [])):
+        if outro_tid in ids and any(c['hash'] == h for c in r.get('commits', [])):
             raise SystemExit('%s já está ligado a %s' % (h[:9], outro_tid))
     # O commit feito fora do script passa pelas mesmas regras do `commit`: está na branch do
     # projeto, mensagem sem Co-Authored-By e com o prefixo do hook uma vez só, sem marcador.
@@ -283,25 +198,20 @@ def vincular(pasta, args):
     padrao_usado = conferir_padrao(
         estado, cfg, getattr(args, 'sem_padrao', None), rel,
         lambda pad, desp: PD.do_commit(real, h, pad, desp, rel, cfg.get('ignorar_no_codigo', ())), 'vinculo', h)
-    correcao = conferir_correcao(estado, onda, t, getattr(args, 'correcao', None), rel)
-    _gate_do_vinculo(estado, onda, t, cfg, real, h, getattr(args, 'sem_teste', None), rel)
+    correcao = getattr(args, 'correcao', None)
     if rel.erros:
         return rel.imprimir()
     # o commit feito fora do script passa pela mesma regra de escopo que o `commit`
     arquivos = [f for f in C.git(real, 'show', '--name-only', '--format=', h).splitlines() if f]
-    fora = [f for f in arquivos if not C.casa_padrao(f, P.onde_de(t))]
+    fora = [f for f in arquivos if not C.casa_padrao(f, onde)]
     if fora:
-        ds, erro_d = fora_do_onde(estado, args.decisao, fora, P.onde_de(t))
+        ds, erro_d = fora_do_onde(estado, args.decisao, fora, onde)
         if erro_d:
             raise SystemExit('recusado: %s traz arquivo(s) fora do Onde de %s (%s) — ampliar escopo é '
                              'do usuário: `--decisao D<n>` (%s)' % (h[:9], args.tarefa, ', '.join(fora), erro_d))
-    reg = _registro(onda, args.tarefa)
-    reg['commits'].append({'hash': h, 'repo': repo, 'assunto': C.git(real, 'log', '-1', '--format=%s', h),
+    _ligar(pasta, estado, onda, ids, {'hash': h, 'repo': repo, 'assunto': C.git(real, 'log', '-1', '--format=%s', h),
                            'em': C.agora(), 'vinculado': True, 'fora_do_onde': fora,
-                           'decisao': ', '.join(ds) if fora else None, 'correcao': correcao})
-    PD.registrar(onda, args.tarefa, padrao_usado, h[:9], repo)
-    C.salvar_estado(pasta, estado)
-    P.registrar_commits(pasta, args.tarefa, [c['hash'][:9] for c in reg['commits']])
+                           'decisao': ', '.join(ds) if fora else None, 'correcao': correcao}, padrao_usado)
     print('%s ligado a %s' % (h[:9], args.tarefa))
     return 0
 

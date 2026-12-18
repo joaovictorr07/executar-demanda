@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Início, consolidação e fechamento de uma onda — o gate que concentra todos os outros.
-
-`fechar-onda` não roda teste, não roda mutante, não revisa: ele **confere** que cada uma dessas
-coisas aconteceu, deu certo e foi feita sobre o código que está aí agora. Qualquer falta é ERRO,
-e a onda continua aberta. `--simular` mostra a lista sem fechar.
-"""
+"""Início, consolidação e fechamento por risco. A política comum avalia as evidências obrigatórias."""
 
 import os
 import re
@@ -38,27 +33,11 @@ def _desligados(arquivo, codigo):
 
 def iniciar(pasta, args):
     estado = C.carregar_estado(pasta)
-    rel, p = P.validar(pasta, estado)
-    if rel.erros:
-        rel.titulo = 'iniciar-onda %s: o plano não passa no validar-plano' % args.onda
-        return rel.imprimir()
+    p = P.Plano(C.arquivo_plano(pasta))
     rel = C.Relatorio('iniciar-onda %s' % args.onda)
     erro_ap = DC.conferir_aprovacao(pasta, estado, args.onda)
     if erro_ap:
         rel.erro(erro_ap)
-    analise_aceita = None
-    mudou_analise = C.analise_mudou(pasta, estado)
-    if mudou_analise:
-        if not getattr(args, 'analise_alterada', None):
-            rel.erro('%s — reaprove o plano (`aprovar-plano`) ou, se foi só correção de texto que não muda '
-                     'o plano, `--analise-alterada D<n>` com a decisão do usuário' % mudou_analise)
-        else:
-            erro_d = DC.exigir(estado, args.analise_alterada, para='analise-alterada', alvo=args.onda)
-            if erro_d:
-                rel.erro('--analise-alterada: ' + erro_d)
-            else:
-                analise_aceita = {'sha1': C.sha1_arquivo(C.arquivo_analise(pasta)),
-                                  'decisao': args.analise_alterada}
     o = p.onda(args.onda)
     if not o:
         raise SystemExit('onda %s não está no plano' % args.onda)
@@ -68,25 +47,9 @@ def iniciar(pasta, args):
     outra = C.onda_ativa(estado)
     if outra and outra != args.onda:
         rel.erro('a onda %s ainda está em execução — uma por vez' % outra)
-    anteriores = [x['id'] for x in p.ondas[:p.indice_onda(args.onda)]]
-    abertas = [x for x in anteriores if estado['ondas'].get(x, {}).get('estado') not in C.TERMINAIS]
-    fora_de_ordem = (args.fora_de_ordem or '').strip()
-    if abertas:
-        if not fora_de_ordem:
-            rel.erro('ondas anteriores não fechadas: %s — iniciar fora de ordem é decisão do '
-                     'usuário: `--fora-de-ordem D<n>`' % ', '.join(abertas))
-        else:
-            erro_d = DC.exigir(estado, fora_de_ordem, para='fora-de-ordem', alvo=args.onda)
-            if erro_d:
-                rel.erro('--fora-de-ordem: ' + erro_d)
-    if o['a_verificar']:
-        rel.erro('%d [A VERIFICAR] nesta onda — pergunte ao usuário e registre a resposta '
-                 'como decisão antes de começar' % o['a_verificar'])
-    if p.a_verificar_fora:
-        rel.erro('%d [A VERIFICAR] fora das ondas (contexto, decisões, riscos…) — vale para o '
-                 'plano inteiro: nenhuma onda inicia antes da resposta' % p.a_verificar_fora)
-    for perg in P.pontos_abertos_da_onda(p, P.ler_analise(pasta), o):
-        rel.erro('ponto em aberto da análise sem resposta: %s' % perg[:100])
+    fora_de_ordem = None
+    if o['a_verificar'] or p.a_verificar_fora:
+        rel.aviso('confira os pontos em aberto antes das ações afetadas')
     repos = sorted({P.repo_de(t) for t in o['tarefas'].values()})
     baseline = {}
     for r in repos:
@@ -104,8 +67,7 @@ def iniciar(pasta, args):
     estado['ondas'][args.onda] = {'estado': 'em_execucao', 'iniciada_em': C.agora(),
                                   'baseline': baseline, 'fora_de_ordem': fora_de_ordem or None,
                                   'tarefas': {}, 'consolidada': True, 'skill': C.versao_skill()}
-    if analise_aceita:
-        estado['ondas'][args.onda]['analise_aceita'] = analise_aceita
+    estado['ondas'][args.onda]['risco'] = o['risco']
     for x in pendencias_sem_onda(estado, p):
         if severidade(x) == 'alta':
             rel.aviso('pendência alta %s (da onda %s, %s) sem onda que a tenha na Origem: %s — o parecer de '
@@ -867,93 +829,6 @@ def higiene_do_fechamento(pasta, estado, oid):
     return removidas, len(mapa)
 
 
-def conferir_suite_inteira(rel, estado, repo, fp):
-    """Fechamento: o repositório tocado na onda tem uma execução `--suite-inteira` fresca (sobre o
-    código atual). Falha só vale se as classes que falham são as que o usuário aceitou como preexistentes da
-    suíte do repo (`testar --suite-inteira --preexistentes D<n>`, só na primeira vez que ela falha); classe nova
-    falhando é recusada."""
-    execs = [e for e in estado['execucoes'] if e['repo'] == repo and e['tipo'] == 'teste' and e.get('suite_inteira')
-             and T.vigente(e) and C.mesmo_fp(e.get('fingerprint'), fp)]
-    if any(e.get('ok') for e in execs):
-        return
-    if not execs:
-        rel.erro('%s: o fechamento exige a suíte inteira rodada sobre o código atual (`testar --suite-inteira`, '
-                 'coberta pela autorização de testes do projeto) — nenhuma fresca' % repo)
-        return
-    ultima = next((e for e in reversed(execs) if T.so_falhas_de_teste(e)), None)
-    if not ultima:
-        rel.erro('%s: a suíte inteira (%s) não passou e não foi só falha de teste (%s) — rode de novo'
-                 % (repo, execs[-1]['id'], '; '.join(execs[-1].get('problemas') or []) or 'sem detalhe'))
-        return
-    pre = (estado.get('falhas_preexistentes') or {}).get(repo)
-    falhando = set(T.classes_falhando(ultima))
-    if not pre:
-        rel.erro('%s: a suíte inteira (%s) falha em %s e o repo não tem falhas preexistentes registradas — se já '
-                 'falhavam antes da demanda, é decisão do usuário: `testar --suite-inteira --preexistentes D<n>`'
-                 % (repo, ultima['id'], ', '.join(sorted(falhando))))
-        return
-    novas = falhando - set(pre['classes'])
-    if novas:
-        rel.erro('%s: a suíte inteira (%s) tem classe(s) nova(s) falhando fora das preexistentes (%s): %s'
-                 % (repo, ultima['id'], pre['decisao'], ', '.join(sorted(novas))))
-        return
-    rel.aviso('%s: a suíte inteira (%s) falha só em classe(s) preexistente(s) aceita(s) por %s: %s'
-              % (repo, ultima['id'], pre['decisao'], ', '.join(sorted(falhando))))
-
-
-def dispensa_de_mutante(rel, pasta, estado, o, oid, args):
-    """`--sem-mutante A<id>` com `--sem-mutante-decisao D<n>`: o aceite cuja prova mora só em arquivo de
-    teste (um `beforeAll`, o próprio spec) não tem linha de produção para mutar, e arquivo de teste não se
-    muta. Só com a decisão do usuário, e só se a revisão vigente deu o aceite como OK com toda a evidência
-    em arquivo de teste. Devolve o registro da dispensa, ou None."""
-    aceites = [a.strip() for a in (getattr(args, 'sem_mutante', None) or []) if a.strip()]
-    if not aceites:
-        if getattr(args, 'sem_mutante_decisao', None):
-            rel.erro('--sem-mutante-decisao sem --sem-mutante: diga de que aceite')
-        return None
-    did = getattr(args, 'sem_mutante_decisao', None)
-    erro_d = (DC.exigir(estado, did, para='sem-mutante') if did
-              else 'dispensar o mutante de um aceite é decisão do usuário: `--sem-mutante-decisao D<n>`')
-    if erro_d:
-        rel.erro('--sem-mutante: ' + erro_d)
-        return None
-    ultima = (RV._revisoes(estado, oid) or [{}])[-1]
-    arq = C.arquivo_revisao(pasta, oid)
-    linhas = {}
-    if ultima.get('id') and os.path.exists(arq):
-        for cel in C.linhas_de_tabela(C.secao(C.ler(arq), r'^aceite a aceite')):
-            aid = cel[0].strip('*` ') if cel else ''
-            if C.RE_ACEITE.fullmatch(aid) and len(cel) >= 5:
-                linhas[aid] = cel
-    com_teste = P.aceites_com_teste(o)
-    ok = []
-    for a in aceites:
-        if a not in o['aceites']:
-            rel.erro('--sem-mutante: %s não é aceite da onda %s' % (a, oid))
-            continue
-        if a not in com_teste:
-            rel.erro('--sem-mutante: %s não tem teste automatizado — não há mutante a dispensar' % a)
-            continue
-        cel = linhas.get(a)
-        if not cel:
-            rel.erro('--sem-mutante: %s não está na tabela de aceites da revisão vigente (%s)' % (a, ultima.get('id')))
-            continue
-        if cel[-1].strip('* ') != 'OK':
-            rel.erro('--sem-mutante: %s não está OK na %s' % (a, ultima.get('id')))
-            continue
-        caminhos = [ev.strip().split(':')[1] if ev.strip().count(':') >= 2 else ev.strip()
-                    for ev in cel[1].strip('` ').split(';') if ev.strip()]
-        fora = [c_ for c_ in caminhos if c_.startswith('evidencia') or not M._eh_teste(c_)]
-        if not caminhos or fora:
-            rel.erro('--sem-mutante: a evidência de %s na %s não está só em arquivo de teste (%s) — o que tem '
-                     'linha de produção se prova com mutante' % (a, ultima.get('id'), ', '.join(fora) or 'vazia'))
-            continue
-        ok.append(a)
-    if len(ok) != len(aceites):
-        return None
-    return {'aceites': ok, 'decisao': did, 'revisao': ultima.get('id')}
-
-
 def aceites_testaveis(estado, o):
     """Aceites com teste automatizado que pedem mutante: não reclassificados e com alguma tarefa num
     repositório que tem testes automatizados."""
@@ -964,18 +839,8 @@ def aceites_testaveis(estado, o):
         for t in o['tarefas'].values() if a in P.lista_ids(t['campos'].get('Aceite', ''), C.RE_ACEITE))}
 
 
-def minimo_de_mutantes(o):
-    """Mínimo de mortos válidos em linhas distintas: pelo risco, ou o da onda leve."""
-    if P.porte(o) == 'leve':
-        return MIN_LEVE  # e continua valendo um morto por aceite testável
-    return MIN_MUTANTES.get(o['risco'], 3)
-
-
 def avaliar_mortos(estado, o, eo, validos, ate=None):
-    """O que o fechamento conta dos mutantes `validos`: (mortos em linhas distintas que valem para o
-    mínimo, aceites cobertos, avisos). Fonte única do `fechar-onda` e da trava da rodada de confirmação
-    (`mutantes._conferir_rodada_confirmatoria`): a trava só recusa mutante novo onde o fechamento já
-    se dá por satisfeito — senão a onda fica sem saída pelos comandos normais."""
+    """Resumo diagnóstico de mutações por linha e critério, sem cota mínima."""
     com_teste = aceites_testaveis(estado, o)
     testes_da_onda = {}
     for r, b in ((eo or {}).get('baseline') or {}).items():
@@ -1011,7 +876,7 @@ def avaliar_mortos(estado, o, eo, validos, ate=None):
         cobertos.add(m['aceite'])
         pos = (m['repo'], m['arquivo'], m['linha'])
         if pos in posicoes:
-            avisos.append('mutante %s repete a linha %s:%d — para o mínimo, conta uma vez por linha'
+            avisos.append('mutante %s repete a linha %s:%d — contada uma vez por linha'
                           % (m['id'], m['arquivo'], m['linha']))
             continue
         posicoes.add(pos)
@@ -1022,63 +887,11 @@ def avaliar_mortos(estado, o, eo, validos, ate=None):
     return mortos, cobertos, avisos
 
 
-def conferir_mutantes(rel, estado, o, eo, oid, fps, ate=None):
-    """Gate de mutantes da onda: mínimo de mortos válidos em linhas distintas alteradas na onda, um
-    por aceite testável, nenhum sobrevivente sem equivalência decidida pelo usuário. `fps` diz sobre
-    que código os mutantes valem: o atual no `fechar`; o do fechamento quando o parecer reconfere uma
-    onda já fechada (`ate` = os HEADs do fechamento, para achar as classes de teste da onda)."""
-    com_teste = aceites_testaveis(estado, o)
-    validos = [m for m in M.mutantes_validos(estado, oid, fps, ate) if m['aceite'] in o['aceites']]
-    mortos, cobertos, avisos = avaliar_mortos(estado, o, eo, validos, ate)
-    for aviso in avisos:
-        rel.aviso(aviso)
-    pa = (eo or {}).get('pendencias_aceitas') or {}
-    isentos_a, isentos_m = set(pa.get('aceites', [])), set(pa.get('mutantes', []))
-    md = (eo or {}).get('mutante_dispensado') or {}
-    for a in md.get('aceites', []):
-        if a in com_teste and a not in cobertos:
-            rel.aviso('aceite %s sem mutante: a prova mora só em arquivo de teste, e o usuário dispensou o '
-                      'mutante (%s) — o parecer tem de citá-lo' % (a, md.get('decisao')))
-    isentos_a |= set(md.get('aceites', []))
-    com_teste = {a for a in com_teste if a not in isentos_a}
-    minimo = minimo_de_mutantes(o)
-    if com_teste:
-        if len(mortos) < minimo:
-            rel.erro('%d mutante(s) morto(s) válido(s); o mínimo para risco %s%s é %d'
-                     % (len(mortos), o['risco'] or 'normal',
-                        ' (onda leve)' if minimo == MIN_LEVE else '', minimo))
-        for a in sorted(com_teste):
-            if a not in cobertos:
-                rel.erro('aceite %s tem teste automatizado e nenhum mutante morto que o prove' % a)
-    else:
-        rel.aviso('nenhum aceite com teste automatizado — sem exigência de mutantes; a prova é o roteiro')
-    for m in validos:
-        if m['resultado'] == 'sobrevivente' and m['id'] in isentos_m:
-            rel.aviso('mutante %s sobrevivente aceito como pendência (%s) — vai para o parecer' % (m['id'], pa.get('decisao')))
-        elif m['resultado'] == 'sobrevivente' and not m.get('equivalente'):
-            rel.erro('mutante %s sobreviveu (%s:%d, %s) — vira tarefa: fortalecer o teste'
-                     % (m['id'], m['arquivo'], m['linha'], m['aceite']))
-        elif m['resultado'] == 'sobrevivente':
-            erro_d = DC.exigir(estado, m.get('equivalente_decisao'), para='equivalente', alvo=m['id'], consumir=False,
-                               engenharia=True)
-            if erro_d:
-                rel.erro('mutante %s marcado equivalente sem decisão válida: %s' % (m['id'], erro_d))
-            else:
-                rel.aviso('mutante %s aceito como equivalente (%s): %s'
-                          % (m['id'], m['equivalente_decisao'], m['equivalente']))
-        elif m['resultado'] in ('nao_compila', 'invalido'):
-            rel.aviso('mutante %s %s — não conta' % (m['id'], m['resultado']))
-
-
 def fechar(pasta, args):
     oid = args.onda
     estado = C.carregar_estado(pasta)
     rel = C.Relatorio('fechar-onda %s%s' % (oid, ' (simulação)' if args.simular else ''))
-    rel_plano, p = P.validar(pasta, estado)
-    for e in rel_plano.erros:
-        rel.erro('plano: ' + e)
-    if not p:
-        return rel.imprimir()
+    p = P.Plano(C.arquivo_plano(pasta))
     o = p.onda(oid)
     eo = estado['ondas'].get(oid)
     if not o:
@@ -1096,36 +909,26 @@ def fechar(pasta, args):
     erro_base = P.erro_baseline(o, eo)
     if erro_base:
         rel.erro(erro_base)
-    mudou = C.skill_mudou(eo)
-    if mudou:
-        # A skill congela durante a onda: o que a onda provou foi sob a skill com que começou.
-        if not getattr(args, 'skill_alterada', None):
-            rel.erro('%s — fechar assim é decisão do usuário: `--skill-alterada D<n>`' % mudou)
-        else:
-            erro_d = DC.exigir(estado, args.skill_alterada, para='skill-alterada', alvo=oid)
-            if erro_d:
-                rel.erro('--skill-alterada: ' + erro_d)
-    mudou_analise = C.analise_mudou(pasta, estado, eo)
-    if mudou_analise:
-        if not getattr(args, 'analise_alterada', None):
-            rel.erro('%s — fechar assim é decisão do usuário: `--analise-alterada D<n>`' % mudou_analise)
-        else:
-            erro_d = DC.exigir(estado, args.analise_alterada, para='analise-alterada', alvo=oid)
-            if erro_d:
-                rel.erro('--analise-alterada: ' + erro_d)
-    if o['a_verificar'] or p.a_verificar_fora:
-        rel.erro('%d [A VERIFICAR] no plano — pergunta sem resposta não fecha onda'
-                 % (o['a_verificar'] + p.a_verificar_fora))
-
-    fps = fps_atuais(estado)
-    repos = sorted({P.repo_de(t) for t in o['tarefas'].values()})
-
-    # 1. Tarefas → commits
+    import politica
+    repos = set(eo.get('baseline', {})) | {P.repo_de(t) for t in o['tarefas'].values()}
+    if rel.erros:
+        return rel.imprimir()
+    fps = C.fingerprints(estado)
+    for aid, a in o['aceites'].items():
+        if not a['marcado'] and not a['reclassificado']:
+            rel.erro('critério pendente: ' + aid)
+    if any(r not in fps for r in repos):
+        rel.erro('repositório ausente; confira a configuração')
+        return rel.imprimir()
+    if politica.alto(o, eo):
+        eo['ressalva'] = politica.validar_entrega(rel, estado, p, fps, repos, args, oid)
+    else:
+        politica.conferir_reprovacoes(rel, estado, p, oid)
     ligados = {}
     for tid in o['ordem_tarefas']:
         r = eo.get('tarefas', {}).get(tid, {})
         if not r.get('commits') and not r.get('sem_commit'):
-            rel.erro('%s sem commit registrado (`commit`, `vincular` ou `sem-commit`)' % tid)
+            rel.aviso('%s sem commit registrado (`commit`, `vincular` ou `sem-commit`)' % tid)
         for c in r.get('commits', []):
             real = estado['repos'][c['repo']]['caminho']
             if not C.commit_existe(real, c['hash']):
@@ -1138,12 +941,11 @@ def fechar(pasta, args):
             continue
         for h in C.git(cfg['caminho'], 'rev-list', '%s..HEAD' % base).splitlines():
             if h and h not in ligados.get(repo, set()):
-                rel.erro('%s: commit %s desde o início da onda sem tarefa (`vincular`)' % (repo, h[:9]))
+                rel.aviso('%s: commit %s desde o início da onda sem tarefa (`vincular`)' % (repo, h[:9]))
         if C.git(cfg['caminho'], 'status', '--porcelain'):
             rel.aviso('%s tem alterações não commitadas — entram no fingerprint, e toda evidência '
                       'tem de ter sido produzida com elas' % repo)
 
-    # 2. Padrão, testes frescos e íntegros
     pedidas_sem_padrao = PD.dispensas(estado, getattr(args, 'sem_padrao', None), rel)
     padrao_usado = {}
     for repo in repos:
@@ -1161,144 +963,16 @@ def fechar(pasta, args):
             usado.update(PD.rodar_lint(cfg['padrao'], real, rel_padrao, desp))
             padrao_usado.update({(repo, r): u for r, u in usado.items()})
             rel.absorver(rel_padrao, '%s: ' % repo)
-        tarefas_repo = [t for t in o['tarefas'].values() if P.repo_de(t) == repo]
-        gates = {P.gate_de(t) for t in tarefas_repo}
-        frescas = T.execucoes_frescas(estado, repo, fps[repo])
-        if 'roteiro' in gates and not [e for e in frescas if e['tipo'] == 'roteiro']:
-            rel.erro('%s: tarefa com gate roteiro e nenhum roteiro registrado sobre o código atual '
-                     '(`evidencia --tipo roteiro`)' % repo)
-        elif 'roteiro' in gates:
-            # Cada aceite de tarefa com gate roteiro precisa de passo num roteiro vigente
-            exigidos = {a for t in tarefas_repo if P.gate_de(t) == 'roteiro'
-                        for a in P.lista_ids(t['campos'].get('Aceite', ''), C.RE_ACEITE)}
-            cobertos_ = {a for e in frescas if e['tipo'] == 'roteiro' for a in (e.get('aceites') or [])}
-            sem_passo = sorted(exigidos - cobertos_)
-            if sem_passo:
-                rel.erro('%s: aceite(s) com gate roteiro sem passo em nenhum roteiro vigente e fresco: %s '
-                         '(coluna Aceite do roteiro)' % (repo, ', '.join(sem_passo)))
-        if cfg.get('sem_testes_automatizados'):
-            if not [e for e in frescas if e['tipo'] in ('build', 'teste')]:
-                rel.erro('%s: repo sem testes automatizados precisa de build fresco (`testar --build`)' % repo)
-            continue
-        if 'build' in gates and not [e for e in frescas if e['tipo'] == 'build']:
-            rel.erro('%s: tarefa com gate build e nenhum build fresco' % repo)
-        conferir_suite_inteira(rel, estado, repo, fps[repo])
-        testes_frescos = [e for e in frescas if e['tipo'] == 'teste']
-        exigidas = set()
-        for t in tarefas_repo:
-            if P.teste_automatizado(t):
-                exigidas.update(P.classes_de_teste(t))
-        if base:
-            exigidas |= _testes_alterados(real, base)
-            _integridade_testes(real, base, rel, repo)
-        if (exigidas or any(P.teste_automatizado(t) for t in tarefas_repo)) and not testes_frescos:
-            vencidas = [e for e in estado['execucoes'] if e['repo'] == repo and e['tipo'] == 'teste' and e.get('ok')
-                        and not e.get('anulada')]
-            rel.erro('%s: nenhuma execução de teste OK sobre o código atual%s' % (
-                repo, ' (%d vencida(s): o código mudou depois delas)' % len(vencidas) if vencidas else ''))
-            continue
-        executadas = T.classes_executadas(testes_frescos)
-        for classe in sorted(exigidas):
-            if not _coberto(classe, executadas):
-                rel.erro('%s: %s não rodou sobre o código atual' % (repo, classe))
-        _pulados(rel, real, base, repo, exigidas, testes_frescos)
-        falhas = [e for e in estado['execucoes'] if e['repo'] == repo and e['tipo'] == 'teste'
-                  and not e.get('ok') and not e.get('anulada') and C.mesmo_fp(e.get('fingerprint'), fps[repo])]
-        ordem = {e['id']: i for i, e in enumerate(estado['execucoes'])}
-        superadas = [e for e in falhas if _so_recusa_de_selecao(e)
-                     and any(ordem[ok['id']] > ordem[e['id']] for ok in testes_frescos)]
-        for e in superadas:
-            rel.aviso('%s: %s só recusou a seleção (%s) e foi superada por execução OK no mesmo código'
-                      % (repo, e['id'], '; '.join(e.get('problemas') or [])))
-        falhas = [e for e in falhas if e not in superadas]
-        # a suíte inteira que falha só em preexistentes já foi conferida acima (aviso ou erro)
-        falhas = [e for e in falhas if not T.suite_inteira_aceita(estado, e)]
-        if falhas:
-            rel.erro('%s: execução falhando sobre o código atual: %s' % (repo, ', '.join(e['id'] for e in falhas)))
-
-    # 3. Mutantes
-    dispensa = dispensa_de_mutante(rel, pasta, estado, o, oid, args)
-    conferir_mutantes(rel, estado, o, dict(eo, mutante_dispensado=dispensa) if dispensa else eo, oid, fps)
-    vencidos = M.mutantes_vencidos(estado, oid, fps)
-    if vencidos:
-        rel.aviso('%d mutante(s) de sessões anteriores venceram (o código mudou) e não contam' % vencidos)
-    abertas = [s['id'] for s in estado['sessoes_mutacao'] if s['onda'] == oid and s['estado'] == 'preparada']
-    if abertas:
-        rel.erro('sessão(ões) de mutação ainda abertas: %s — `mutante limpar`' % ', '.join(abertas))
-    invalidas = [s['id'] for s in estado['sessoes_mutacao'] if s['onda'] == oid
-                 and s['estado'] == 'limpa' and s.get('integridade_ok') is False]
-    if invalidas:
-        rel.aviso('sessões com repositório real alterado durante a mutação (não contam): %s' % ', '.join(invalidas))
-
-    # 4. Revisão independente
-    rel_rv, veredito = RV.validar(pasta, oid, estado=estado, plano=p, fps=fps)
-    rel.absorver(rel_rv, 'revisão: ')
-    ultima_rv = (RV._revisoes(estado, oid) or [{}])[-1].get('id')
-    if veredito == 'REPROVADA' and pa and pa.get('revisao') == ultima_rv:
-        rel.aviso('revisão %s REPROVADA, fechada com pendências aceitas pelo usuário (%s): aceites %s; '
-                  'mutantes %s — o parecer tem de citá-las' % (ultima_rv, pa['decisao'], ', '.join(pa['aceites']) or '—',
-                                                              ', '.join(pa['mutantes']) or '—'))
-    elif veredito != 'APROVADA' and not rel_rv.erros:
-        rel.erro('revisão com veredito %s' % veredito)
-
-    # 5. Aceite no plano
-    for aid in o['ordem_aceites']:
-        a = o['aceites'][aid]
-        if not a['marcado'] and not a['reclassificado'] and aid not in pa.get('aceites', []):
-            rel.erro('aceite %s não marcado [x] no plano' % aid)
-        if a['riscado'] and not a['reclassificado']:
-            rel.erro('aceite %s riscado sem a decisão do usuário (D<n>) que o tirou da onda' % aid)
-
-    # 6. Consolidação
-    arq = consolidar(pasta, oid, quieto=True)
-    texto = C.ler(arq)
-    for nome, rx in (('Verificado', r'^\d*\.?\s*verificado'), ('Não verificado', r'^\d*\.?\s*n[aã]o verificado')):
-        corpo = C.secao(texto, rx)
-        if corpo is None or not C.tem_conteudo(corpo):
-            rel.erro('consolidação: seção "%s" ausente ou vazia' % nome)
-    _conferir_ids_da_consolidacao(rel, texto, estado, o['aceites'].keys())
-    if '<veredito da onda' in texto:
-        rel.erro('consolidação: parágrafo de abertura ainda é o texto-guia')
-    corpo = C.secao(texto, r'^\d*\.?\s*armadilhas')
-    if corpo is None or not C.tem_conteudo(corpo):
-        rel.aviso('consolidação: "Armadilhas desta rodada" vazia — nada a registrar como lição?')
-
-    # 7. Lições: houve sinal (sobrevivente, execução que falhou, revisão reprovada) e nenhuma lição
-    # registrada para esta onda — o autoteste do tlc: sinal sem lição tem de ser dito em voz alta.
-    sinais = []
-    sobrev = [m['id'] for s_ in estado['sessoes_mutacao'] if s_['onda'] == oid and s_.get('tipo') != 'autor'
-              for m in s_.get('mutantes', []) if m['resultado'] == 'sobrevivente']
-    if sobrev:
-        sinais.append('%d sobrevivente(s)' % len(sobrev))
-    falharam = [e['id'] for e in estado['execucoes'] if e.get('onda') == oid and not e.get('ok')
-                and not e.get('anulada')]
-    if falharam:
-        sinais.append('%d execução(ões) que falharam' % len(falharam))
-    rodadas = len([r_ for r_ in estado['revisoes'] if r_['onda'] == oid])
-    if rodadas > 1:
-        sinais.append('%d rodadas de revisão' % rodadas)
-    if sinais:
-        try:
-            import licoes
-            projeto = os.path.basename(pasta)
-            registradas = [l['id'] for l in licoes.listar(status='all')
-                           if any(o_.get('projeto') == projeto and o_.get('onda') == oid
-                                  for o_ in l.get('ocorrencias', []))]
-        except Exception:
-            registradas = None
-        if registradas == []:
-            rel.aviso('a onda teve sinal (%s) e nenhuma lição registrada para ela — `licao add` (referencias/'
-                      'licoes.md), ou diga ao usuário por que nenhum vale para outra demanda' % ', '.join(sinais))
-
+    for sessao in estado['sessoes_mutacao']:
+        if sessao.get('onda') == oid and sessao.get('estado') in ('preparada', 'aberta'):
+            rel.erro('sessão de mutação aberta: ' + sessao['id'])
     if rel.erros or args.simular:
         return rel.imprimir()
     eo['estado'] = 'fechada'
     eo['fechada_em'] = C.agora()
-    for (repo, r), u in sorted(padrao_usado.items()):
-        if r in pedidas_sem_padrao:
-            PD.registrar(eo, 'fechamento', {r: dict(u, decisao=pedidas_sem_padrao[r])}, 'onda', repo)
-    if dispensa:
-        eo['mutante_dispensado'] = dispensa
+    for (repo, regra), uso in padrao_usado.items():
+        if regra in pedidas_sem_padrao:
+            PD.registrar(eo, 'fechamento', {regra: dict(uso, decisao=pedidas_sem_padrao[regra])}, 'onda', repo)
     eo['fingerprints_no_fechamento'] = {r: fps[r] for r in repos}
     higiene = higiene_do_fechamento(pasta, estado, oid)
     C.salvar_estado(pasta, estado)

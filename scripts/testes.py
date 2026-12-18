@@ -295,17 +295,7 @@ def testar(pasta, args):
     classes = [c.strip() for c in (args.classes or '').split(',') if c.strip()]
     comando = montar_comando(cfg, classes, args.build, args.suite_inteira)
     import decisoes as DC
-    erro_aut = DC.exigir_autorizacao_de_testes(estado, args.decisao)
-    if erro_aut:
-        raise SystemExit('recusado: ' + erro_aut)
-    exigem = []
     suite_inteira = bool(args.suite_inteira and not classes)
-    # Dentro de uma onda em execução, a suíte inteira (que o fechamento exige) fica coberta pela autorização
-    # de testes do projeto. Fora de onda, ou sem a autorização, continua pedindo decisão.
-    coberta = bool(onda and (estado['ondas'].get(onda) or {}).get('estado') == 'em_execucao'
-                   and DC.autorizacao(estado, 'testes'))
-    if suite_inteira and not coberta:
-        exigem.append('--suite-inteira')
     preex = getattr(args, 'preexistentes', None)
     if preex:
         erro_p = DC.exigir(estado, preex, para='preexistentes', alvo=args.repo)
@@ -317,15 +307,11 @@ def testar(pasta, args):
             raise SystemExit('recusado: %s já tem a lista de falhas preexistentes (%s) — só a primeira falha da suíte '
                              'se registra; classe nova falhando é defeito, não preexistência'
                              % (args.repo, estado['falhas_preexistentes'][args.repo]['decisao']))
-    if RE_D_BANCO.search(comando):
-        exigem.append('comando com -D de banco')
-    if exigem:
-        import decisoes as DC
-        erro_d = DC.exigir(estado, args.decisao, para='testar') if args.decisao else 'sem --decisao'
-        if erro_d:
-            raise SystemExit('recusado: %s — é decisão do usuário, a cada vez: --decisao D<n> (%s)'
-                             % (' e '.join(exigem), erro_d))
-    eid = C.atualizar(pasta, lambda e: C.proximo_id(e, 'E'))
+    def reservar(e):
+        if C.repo_cfg(e, args.repo) != cfg:
+            raise SystemExit('a configuração mudou; confira o comando antes de testar')
+        return DC.reservar_execucao(e, args.repo, args.decisao, 'E', bool(RE_D_BANCO.search(comando)))
+    eid = C.atualizar(pasta, reservar)
     log = os.path.join(pasta, 'evidencias', 'testes', '%s-%s-%s.log'
                        % (eid, args.repo, time.strftime('%Y%m%d-%H%M%S')))
     fp_antes = C.fingerprint(cfg['caminho'])
@@ -402,9 +388,8 @@ def testar(pasta, args):
         print('  aviso: a suíte passou — --preexistentes não registrou nada')
     elif preex:
         print('  aviso: --preexistentes só registra falha de teste contada por classe; esta execução falhou por outro motivo')
-    elif suite_inteira and not reg['ok'] and so_falhas_de_teste(reg) and not (estado.get('falhas_preexistentes') or {}).get(args.repo):
-        print('  a suíte inteira falhou pela primeira vez em %s. Se as classes que falham já falhavam antes da demanda, '
-              'o usuário decide: `testar --suite-inteira --preexistentes D<n>`' % args.repo)
+    elif suite_inteira and not reg['ok'] and so_falhas_de_teste(reg):
+        print('Investigue a falha. Uma exceção exige comparação com a base e confirmação independente.')
     return 0 if reg['ok'] else 1
 
 

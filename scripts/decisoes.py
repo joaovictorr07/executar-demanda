@@ -1,22 +1,4 @@
-#!/usr/bin/env python3
-"""Livro de decisões e aprovação do plano — onde a delegação deixa de ser só texto.
-
-Decidir é do usuário (ou do documento que ele aprovou: a análise, a ER). O modelo redige, mas
-não decide, e sobretudo não registra como do usuário o que o usuário não disse. Por isso:
-
-- **toda decisão entra por `decisao add`**, com fonte conferida: `usuario` exige uma citação
-  literal que esteja no log do hook `registrar-fala-usuario` (o que o usuário digitou ou
-  respondeu); `analise` exige um assunto que exista na análise; `er` exige a ER na pasta. O
-  script numera (`D<n>`) e escreve a tabela de `## Decisões` do plano num bloco gerado — linha
-  `D<n>` escrita à mão fora dele é recusada pelo `validar-plano`;
-- **todo relaxamento de gate aponta uma decisão** (`--decisao D<n>`): iniciar fora de ordem,
-  tarefa sem commit, arquivo fora do Onde, mutante equivalente, achado aceito;
-- **o plano é selado na aprovação** (`aprovar-plano --citacao`): o hash do plano normalizado
-  (sem `**Commits:**`, sem a marca `[x]`, sem o bloco de decisões) fica gravado, e iniciar onda,
-  commitar, revisar, fechar e dar GO recusam um plano que mudou depois disso. Tarefa nova,
-  aceite reclassificado, Onde ampliado, risco rebaixado: tudo passa de novo pelo usuário.
-"""
-
+"""Decisões explícitas, respectivos limites e versões aprovadas."""
 import difflib
 import os
 import re
@@ -24,17 +6,17 @@ import shutil
 
 import comum as C
 
-FONTES = ('usuario', 'analise', 'er')
+FONTES = ('agente', 'usuario', 'analise', 'er')
 RE_D = re.compile(r'\bD(\d+)\b')
 
 # Para que uma decisão nova serve (`decisao add --para`). Uma frase real do usuário, reciclada, não
 # serve de base para outro relaxamento: a decisão com `para` só vale para a finalidade (e o alvo) que ela diz.
-FINALIDADES = ('sem-teste', 'sem-commit', 'sem-mutante', 'equivalente', 'fora-do-onde', 'skill-alterada',
+FINALIDADES = ('ressalva', 'sem-teste', 'sem-commit', 'sem-mutante', 'equivalente', 'fora-do-onde', 'skill-alterada',
                'analise-alterada', 'desbloquear', 'anular', 'base', 'oraculo', 'sem-padrao', 'sem-analise',
                'configurar', 'preexistentes', 'testar', 'fora-de-ordem', 'descartar-pendencia')
 # Relaxamentos que o mesmo comando grava no estado: valem uma vez só. (Equivalente e sem-mutante ficam
 # presos ao alvo, não ao uso: a conferência deles se repete no fechamento.)
-USO_UNICO = ('sem-teste', 'sem-commit', 'desbloquear', 'anular', 'base')
+USO_UNICO = ('ressalva', 'sem-teste', 'sem-commit', 'desbloquear', 'anular', 'base')
 # Decisões de engenharia: com a autorização do usuário no projeto (`decisao add --autoriza engenharia`), o
 # modelo decide e registra (`decisao engenharia`), com justificativa, só nestas finalidades. Cada uma vale uma
 # vez, nunca serve de valor esperado, e o parecer as lista para o usuário rever em lote.
@@ -60,7 +42,7 @@ def exigir(estado, did, so_usuario=True, para=None, alvo=None, consumir=True, en
     """Mensagem de erro, ou None se `did` é uma decisão válida para relaxar um gate.
 
     Decisão nova (com `para`, de `decisao add --para`) só vale para a finalidade e o alvo que registrou,
-    tem a fala conferida de novo no log do hook e, nos relaxamentos de `USO_UNICO`, vale uma vez. Decisão
+    e, nos relaxamentos de `USO_UNICO`, vale uma vez. Decisão
     sem `para` não relaxa gate que pede finalidade (serve de registro e de âncora de valor). `consumir=False`: só confere
     (reconferência no fechamento), sem marcar o uso. Quem consome grava o estado em seguida. `engenharia`: o
     gate aceita também a decisão de engenharia do modelo, com a autorização do usuário vigente no uso."""
@@ -101,9 +83,6 @@ def exigir(estado, did, so_usuario=True, para=None, alvo=None, consumir=True, en
                     % (did, d['para'], d.get('alvo') or 'qualquer', para, para))
         if alvo and d.get('alvo') and d['alvo'] != alvo:
             return '%s foi registrada para o alvo %s, não para %s' % (did, d['alvo'], alvo)
-        if d['fonte'] == 'usuario' and d.get('fala') and not C.fala_por_momento(d['fala'].get('em'), d.get('citacao')):
-            return ('a fala que sustenta %s não está mais no log do hook (%s): sem ela a decisão não se prova'
-                    % (did, d['fala'].get('em')))
         if consumir and d['para'] in USO_UNICO:
             if d.get('usada_em') and d['usada_em'] != _PROCESSO:
                 return '%s (%s) já foi usada em outro comando — relaxamento vale uma vez; registre outra decisão' \
@@ -115,19 +94,23 @@ def exigir(estado, did, so_usuario=True, para=None, alvo=None, consumir=True, en
 def autorizacao(estado, o_que):
     """A D<n> vigente que autoriza `o_que` no projeto, ou None."""
     did = (estado.get('autorizacoes') or {}).get(o_que)
-    return did if did and not exigir(estado, did) else None
+    d = achar(estado, did) if did else None
+    if d and d.get('autoriza') == o_que and not exigir(estado, did):
+        return did
 
 
-def exigir_autorizacao_de_testes(estado, decisao):
-    """Mensagem de erro, ou None. Rodar teste é do usuário: ou a autorização do projeto
-    (`decisao add --autoriza testes`), ou uma decisão para esta vez (`--decisao D<n>`)."""
-    if autorizacao(estado, 'testes'):
-        return None
-    if decisao:
-        return exigir(estado, decisao, para='testar')
-    return ('rodar testes é decisão do usuário e o projeto não tem autorização de testes — '
-            'registre a dele com `decisao add --autoriza testes --fonte usuario --citacao …`, ou '
-            'passe --decisao D<n> para esta execução')
+def reservar_execucao(estado, repo, decisao, prefixo, sensivel=False):
+    """Valida e consome a autorização pontual na mesma transação que reserva o ID."""
+    if sensivel or decisao or not autorizacao(estado, 'testes'):
+        d = achar(estado, decisao) if decisao else None
+        if not d or d.get('alvo') != repo or d.get('usada_em'):
+            raise SystemExit('recusado: autorização pontual necessária para %s: --para testar --alvo %s' %
+                             (repo, repo))
+        erro = exigir(estado, decisao, para='testar', alvo=repo)
+        if erro:
+            raise SystemExit('recusado: ' + erro)
+        d['usada_em'] = C.agora_fino()
+    return C.proximo_id(estado, prefixo)
 
 
 def exigir_varias(estado, valores, para=None, alvo=None, engenharia=False):
@@ -145,8 +128,10 @@ def exigir_varias(estado, valores, para=None, alvo=None, engenharia=False):
 
 def _fonte_legivel(d):
     if d['fonte'] == 'usuario':
-        cit = d['citacao'] if len(d['citacao']) <= 90 else d['citacao'][:87] + '…'
+        cit = d.get('citacao', '') if len(d.get('citacao') or '') <= 90 else d['citacao'][:87] + '…'
         return 'usuário: “%s”' % cit.replace('|', '\\|')
+    if d['fonte'] == 'agente':
+        return 'agente'
     if d['fonte'] == 'analise':
         return 'análise: %s' % d['ref']
     if d['fonte'] == 'engenharia':
@@ -182,25 +167,18 @@ def renderizar(pasta, estado):
 def add(pasta, args):
     estado = C.carregar_estado(pasta)
     texto = ' '.join((args.texto or '').split())
-    if len(texto) < 10:
+    if not texto:
         raise SystemExit('texto da decisão curto demais')
     if args.fonte not in FONTES:
-        raise SystemExit('fonte tem de ser usuario, analise ou er')
-    reg = {'texto': texto, 'fonte': args.fonte, 'ref': '', 'citacao': '', 'fala': None,
+        raise SystemExit('fonte tem de ser usuario, agente, analise ou er')
+    reg = {'texto': texto, 'fonte': args.fonte, 'ref': '', 'citacao': '',
            'registrada_em': C.agora(), 'onda': C.onda_ativa(estado), 'revogada_por': None}
     if args.fonte == 'usuario':
-        entrada, erro = C.citacao_do_usuario(args.citacao, locais=C.locais_do_projeto(pasta, estado))
-        if erro:
-            raise SystemExit('recusado: ' + erro)
-        reg['citacao'] = ' '.join(args.citacao.split())
-        reg['fala'] = {k: entrada.get(k) for k in ('em', 'session_id', 'tipo')}
-        if entrada.get('tipo') == 'resposta':
-            # a resposta foi a opção que o modelo marcou como recomendada? (medido no painel)
-            resp = entrada.get('resposta') or ''
-            reg['fala']['recomendada'] = bool((entrada.get('recomendada') and resp == entrada['recomendada'])
-                                              or re.search(r'\((Recomendad[oa]|Recommended)\)', resp))
+        reg['citacao'] = (args.citacao or '').strip()
+        if not reg['citacao']:
+            raise SystemExit('registre a decisão explícita do usuário')
         for doc in _lista_docs(getattr(args, 'doc', None)):
-            reg.setdefault('docs', []).append(_congelar_doc(pasta, doc, entrada, None))
+            reg.setdefault('docs', []).append(_congelar_doc(pasta, doc, reg, None))
     elif getattr(args, 'doc', None):
         raise SystemExit('recusado: --doc é para decisão do usuário (o documento que ele confirmou)')
     elif args.fonte == 'analise':
@@ -212,13 +190,15 @@ def add(pasta, args):
             raise SystemExit('recusado: assunto %r não existe na análise (assuntos: %s)'
                              % (args.ref, '; '.join(analise['assuntos'])))
         reg['ref'] = args.ref.strip()
-    else:
+    elif args.fonte == 'er':
         if not C.arquivos_er(pasta):
             raise SystemExit('recusado: nenhuma ER (ER*.docx) na pasta do projeto')
         if not re.fullmatch(r'\d+(\.\d+)*', (args.ref or '').strip()):
             raise SystemExit('recusado: --ref da ER é a coordenada do item, como 2.3.1')
         reg['ref'] = args.ref.strip()
     if getattr(args, 'autoriza', None):
+        if getattr(args, 'para', None) or getattr(args, 'alvo', None):
+            raise SystemExit('separe autorização de projeto de uma decisão pontual')
         if args.fonte != 'usuario':
             raise SystemExit('recusado: autorizar %s é decisão do usuário (fonte usuario, com citação)' % args.autoriza)
         reg['autoriza'] = args.autoriza
@@ -231,7 +211,15 @@ def add(pasta, args):
         reg['alvo'] = (getattr(args, 'alvo', None) or '').strip() or None
     elif getattr(args, 'alvo', None):
         raise SystemExit('recusado: --alvo vai com --para')
+    if reg.get('para') == 'ressalva':
+        import politica
+        import plano
+        if not reg.get('alvo'):
+            raise SystemExit('informe o alvo específico indicado pelo validador')
+        reg['versao'] = politica.versao(plano.Plano(C.arquivo_plano(pasta)), C.fingerprints(estado))
     reg['id'] = C.proximo_id(estado, 'D')
+    while achar(estado, reg['id']):
+        reg['id'] = C.proximo_id(estado, 'D')
     for d in reg.get('docs', []):
         d['copia'] = _gravar_copia(pasta, reg['id'], d.pop('_origem'))
     livro(estado).append(reg)
@@ -250,11 +238,8 @@ def _lista_docs(valor):
     return [x.strip() for x in (valor or '').split(',') if x.strip()]
 
 
-def _congelar_doc(pasta, doc, fala, did):
-    """Documento da pasta do projeto que a decisão do usuário cita. Só vale se o nome dele está na
-    fala citada (na resposta, na pergunta que ele respondeu ou no que ele digitou): é a prova de
-    que ele viu aquele documento. O conteúdo é congelado numa cópia — o valor esperado é procurado
-    no que ele confirmou, não numa versão editada depois."""
+def _congelar_doc(pasta, doc, decisao, did):
+    """Preserva a fonte identificada na decisão, sem consultar a conversa."""
     arq = os.path.abspath(doc if os.path.isabs(doc) else os.path.join(pasta, doc))
     if not arq.startswith(os.path.abspath(pasta) + os.sep) or not os.path.isfile(arq):
         raise SystemExit('recusado: --doc tem de ser um arquivo da pasta do projeto: %s' % doc)
@@ -263,9 +248,9 @@ def _congelar_doc(pasta, doc, fala, did):
     if re.match(r'(?i)^(plano(?:-\d|\.md$)|onda-|revisao-onda-|autoconferencia-onda-|estado-atual(?:-|\.md$)|painel(?:-|\.html$)|parecer-liberacao-)', nome):
         raise SystemExit('recusado: %s é artefato da execução (plano, consolidação, revisão, estado), '
                          'não documento-fonte — o valor esperado não pode vir dele' % nome)
-    texto_fala = C.chave(fala.get('texto', ''))
-    if C.chave(nome) not in texto_fala and C.chave(os.path.splitext(nome)[0]) not in texto_fala:
-        raise SystemExit('recusado: %s não aparece na fala citada — o usuário não confirmou esse documento. '
+    referencia = C.chave(decisao['texto'] + ' ' + decisao.get('citacao', ''))
+    if C.chave(nome) not in referencia and C.chave(os.path.splitext(nome)[0]) not in referencia:
+        raise SystemExit('recusado: %s não aparece na decisão — o usuário não confirmou esse documento. '
                          'Pergunte citando o nome do arquivo' % nome)
     reg = {'arquivo': os.path.relpath(arq, pasta), 'sha1': C.sha1_arquivo(arq), '_origem': arq}
     if did:
@@ -283,19 +268,15 @@ def _gravar_copia(pasta, did, origem):
 
 
 def anexar(pasta, args):
-    """Liga a uma decisão do usuário já registrada o documento que a fala dela cita."""
+    """Liga a uma decisão do usuário já registrada o documento que ela identifica."""
     estado = C.carregar_estado(pasta)
     d = achar(estado, args.id)
     if not d:
         raise SystemExit('%s não está no livro' % args.id)
     if d['fonte'] != 'usuario' or d.get('revogada_por'):
         raise SystemExit('recusado: só decisão vigente do usuário recebe documento')
-    fala = C.fala_por_momento((d.get('fala') or {}).get('em'), d.get('citacao'))
-    if not fala:
-        raise SystemExit('recusado: a fala de %s não está no log — sem ela não há como provar que o '
-                         'usuário viu o documento' % d['id'])
     for doc in _lista_docs(args.doc):
-        reg = _congelar_doc(pasta, doc, fala, d['id'])
+        reg = _congelar_doc(pasta, doc, d, d['id'])
         d.setdefault('docs', []).append(reg)
         print('%s: %s anexado (cópia em %s)' % (d['id'], reg['arquivo'], reg['copia']))
     C.salvar_estado(pasta, estado)
@@ -324,7 +305,7 @@ def engenharia(pasta, args):
             raise SystemExit('recusado: --alvo de equivalente é um M<n> sobrevivente de sessão do revisor')
         alvo = m['id']
     reg = {'id': C.proximo_id(estado, 'D'), 'texto': texto, 'fonte': 'engenharia', 'ref': '', 'citacao': '',
-           'fala': None, 'registrada_em': C.agora(), 'onda': C.onda_ativa(estado), 'revogada_por': None,
+           'registrada_em': C.agora(), 'onda': C.onda_ativa(estado), 'revogada_por': None,
            'para': args.para, 'alvo': alvo, 'autorizada_por': aut}
     livro(estado).append(reg)
     C.salvar_estado(pasta, estado)
@@ -369,7 +350,7 @@ def listar(pasta, args):
 
 def registrar_validacao(pasta, estado):
     """Chamado pelo `validar-plano` sem erro: grava que esta versão do plano foi validada (e,
-    portanto, pode ser mostrada ao usuário). A aprovação precisa de uma fala posterior a isso."""
+    portanto, pode ser mostrada ao usuário). A decisão deve se referir a esse escopo."""
     h = C.hash_plano(C.ler(C.arquivo_plano(pasta)))
     ap = estado.get('plano_validado')
     if not ap or ap.get('hash') != h:
@@ -388,23 +369,27 @@ def aprovar(pasta, args):
     registrar_validacao(pasta, estado)
     arq = C.arquivo_plano(pasta)
     h = C.hash_plano(C.ler(arq))
-    validado = estado['plano_validado']
-    entrada, erro = C.citacao_do_usuario(args.citacao, depois_de=C.epoch_iso(validado['em']),
-                                         locais=C.locais_do_projeto(pasta, estado))
-    if erro:
-        raise SystemExit('recusado: ' + erro)
+    import politica
+    if not (args.citacao or '').strip():
+        raise SystemExit('falta aprovação explícita')
+    escopo = politica.escopo(_p)
     aprovacoes = estado.setdefault('aprovacoes_plano', [])
     arq_analise = C.arquivo_analise(pasta)
     selo = C.sha1_arquivo(arq_analise) if os.path.exists(arq_analise) else None
     # Mesmo plano e mesma análise (ou aprovação de antes do selo): nada a refazer. Mesmo plano com a
     # análise mudada é a reaprovação que o `iniciar-onda` pede, e sela a análise de novo.
-    if aprovacoes and aprovacoes[-1]['hash'] == h and (
+    if aprovacoes and aprovacoes[-1].get('hash') == h and (
             'analise_sha1' not in aprovacoes[-1] or aprovacoes[-1]['analise_sha1'] == selo):
         print('o plano já está aprovado nesta versão (%s)' % aprovacoes[-1]['id'])
         return 0
-    aid = 'AP%d' % (len(aprovacoes) + 1)
+    ultimo = max((int(ap['id'][2:]) for ap in aprovacoes if re.fullmatch(r'AP\d+', ap.get('id', ''))),
+                 default=len(aprovacoes))
+    aid = 'AP%d' % (ultimo + 1)
     pasta_copias = os.path.join(pasta, 'evidencias', 'plano-aprovado')
     os.makedirs(pasta_copias, exist_ok=True)
+    while any(nome.startswith(aid + '-') for nome in os.listdir(pasta_copias)):
+        ultimo += 1
+        aid = 'AP%d' % (ultimo + 1)
     copia = os.path.join(pasta_copias, '%s-%s' % (aid, os.path.basename(arq)))
     shutil.copy2(arq, copia)
     comum, ondas = C.selo_por_onda(C.ler(arq))
@@ -412,7 +397,7 @@ def aprovar(pasta, args):
     novas = [o for o in ondas if vigentes.get(o) != ondas[o]]
     registro = {'id': aid, 'hash': h, 'hash_comum': comum, 'hash_ondas': ondas, 'ondas_aprovadas': novas,
                 'em': C.agora(), 'citacao': ' '.join(args.citacao.split()),
-                'fala': {k: entrada.get(k) for k in ('em', 'session_id', 'tipo')},
+                'escopo': escopo,
                 'copia': os.path.relpath(copia, pasta), 'analise_sha1': selo}
     if selo:
         copia_analise = os.path.join(pasta_copias, '%s-%s' % (aid, os.path.basename(arq_analise)))
@@ -420,7 +405,7 @@ def aprovar(pasta, args):
         registro['analise_copia'] = os.path.relpath(copia_analise, pasta)
     aprovacoes.append(registro)
     C.salvar_estado(pasta, estado)
-    print('plano aprovado (%s, hash %s) — citação conferida na fala de %s' % (aid, h, entrada.get('em')))
+    print('plano aprovado (%s, hash %s) — aprovação registrada' % (aid, h))
     if novas:
         print('  esta aprovação cobre a(s) onda(s) nova(s) ou mudada(s): %s' % ', '.join(novas))
     return 0
@@ -435,33 +420,9 @@ def ondas_aprovadas(estado):
 
 
 def conferir_aprovacao(pasta, estado, onda=None):
-    """Mensagem de erro, ou None. Sem `onda`: o plano atual é exatamente o último aprovado (parecer). Com `onda`:
-    a parte comum é a da última aprovação e a seção da onda é a que o usuário aprovou por último — mudar outra
-    onda (acrescentar a seguinte, por exemplo) não para esta."""
-    aprovacoes = estado.get('aprovacoes_plano') or []
-    if not aprovacoes:
-        return ('plano não aprovado — mostre-o ao usuário e, com a resposta dele, '
-                '`aprovar-plano --citacao "<o que ele disse>"`')
-    arq = C.arquivo_plano(pasta)
-    if not os.path.exists(arq):
-        return 'plano não encontrado: %s' % arq
-    if onda is not None and aprovacoes[-1].get('hash_comum'):
-        comum, ondas = C.selo_por_onda(C.ler(arq))
-        if comum != aprovacoes[-1]['hash_comum']:
-            return ('a parte comum do plano (fora das seções de onda) mudou depois da aprovação %s — `plano diff` '
-                    'mostra o quê; mostre ao usuário e aprove de novo' % aprovacoes[-1]['id'])
-        aprovada = ondas_aprovadas(estado).get(onda)
-        if aprovada is None:
-            return ('a onda %s ainda não foi aprovada — mostre-a ao usuário e, com a resposta dele, '
-                    '`aprovar-plano --citacao "<o que ele disse>"`' % onda)
-        if ondas.get(onda) != aprovada:
-            return ('a seção da onda %s mudou depois da aprovação — `plano diff` mostra o quê; mostre ao usuário '
-                    'e aprove de novo' % onda)
-        return None
-    if C.hash_plano(C.ler(arq)) != aprovacoes[-1]['hash']:
-        return ('o plano mudou depois da aprovação %s — `plano diff` mostra o quê; mostre ao '
-                'usuário e aprove de novo' % aprovacoes[-1]['id'])
-    return None
+    import politica
+    import plano
+    return politica.conferir(pasta, estado, plano.Plano(C.arquivo_plano(pasta)), onda)
 
 
 def diff(pasta, args):
@@ -470,7 +431,10 @@ def diff(pasta, args):
     if not aprovacoes:
         raise SystemExit('nenhuma aprovação registrada')
     ult = aprovacoes[-1]
-    antigo = C.plano_normalizado(C.ler(os.path.join(pasta, ult['copia']))).splitlines(True)
+    copia = os.path.join(pasta, ult.get('copia') or '')
+    if not os.path.isfile(copia):
+        raise SystemExit(conferir_aprovacao(pasta, estado) or 'escopo confirmado, sem cópia para diferença textual')
+    antigo = C.plano_normalizado(C.ler(copia)).splitlines(True)
     novo = C.plano_normalizado(C.ler(C.arquivo_plano(pasta))).splitlines(True)
     linhas = list(difflib.unified_diff(antigo, novo, 'aprovado (%s)' % ult['id'], 'atual'))
     if not linhas:

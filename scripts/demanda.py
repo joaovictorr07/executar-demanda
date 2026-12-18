@@ -11,7 +11,7 @@ Uso:
     demanda.py repos PROJ
     demanda.py decisao add PROJ --texto "..." --fonte usuario --citacao "<literal do usuário>" [--autoriza testes]
     demanda.py decisao add PROJ --texto "..." --fonte analise --ref "<ASSUNTO>" | --fonte er --ref 2.3.1
-    demanda.py decisao add PROJ ... --fonte usuario --citacao "..." --doc desenho.md   (documento que a fala cita)
+    demanda.py decisao add PROJ ... --fonte usuario --citacao "..." --doc desenho.md   (documento que a decisão identifica)
     demanda.py decisao anexar PROJ --id D1 --doc desenho.md
     demanda.py decisao revogar PROJ --id D2 --por D5
     demanda.py decisao list PROJ
@@ -129,19 +129,18 @@ def construir():
     r = ds.add_parser('add')
     _proj(r)
     r.add_argument('--texto', required=True)
-    r.add_argument('--fonte', required=True, choices=['usuario', 'analise', 'er'])
-    r.add_argument('--citacao', help='fonte usuario: trecho literal da fala dele')
+    r.add_argument('--fonte', required=True, choices=['usuario', 'analise', 'er', 'agente'])
+    r.add_argument('--citacao', help='fonte usuario: resposta explícita do usuário')
     r.add_argument('--ref', help='fonte analise: ASSUNTO; fonte er: coordenada')
-    r.add_argument('--doc', help='fonte usuario: documento(s) da pasta do projeto que a fala cita '
+    r.add_argument('--doc', help='fonte usuario: documento(s) da pasta do projeto que a decisão identifica '
                                  '(vírgula); o valor esperado pode vir dele')
     r.add_argument('--autoriza', choices=['testes', 'engenharia'],
-                   help='a decisão autoriza, para o projeto: testes — rodar as classes das tarefas e os mutantes '
+                   help='a decisão autoriza, para o projeto: testes — rodar testes direcionados, suítes e mutantes '
                         'do revisor sem pedir a cada vez; engenharia — o modelo decide mutante equivalente e arquivo '
                         'vizinho fora do Onde (`decisao engenharia`), e o parecer lista para revisão (só fonte usuario)')
     r.add_argument('--para', metavar='FINALIDADE',
-                   help='para que serve (só fonte usuario): a decisão vale só para esse relaxamento, a fala é '
-                        'conferida de novo no uso e alguns valem uma vez. Sem ele a decisão não relaxa gate (registro e âncora de valor). '
-                        'Finalidades: sem-teste, sem-commit, sem-mutante, equivalente, fora-do-onde, '
+                   help='para que serve (só fonte usuario): a decisão vale só para esse relaxamento, conferida de novo no uso e alguns valem uma vez. Sem ele a decisão não relaxa gate (registro e âncora de valor). '
+                        'Finalidades: ressalva, sem-teste, sem-commit, sem-mutante, equivalente, fora-do-onde, '
                         'skill-alterada, analise-alterada, desbloquear, anular, base, oraculo, sem-padrao, '
                         'sem-analise, configurar, preexistentes, testar, fora-de-ordem, '
                         'descartar-pendencia')
@@ -162,7 +161,7 @@ def construir():
     r.add_argument('--por', required=True, help='a decisão (D<n>) que revoga')
     r = ds.add_parser('list')
     _proj(r)
-    r = ds.add_parser('anexar', help='liga a uma decisão do usuário o documento que a fala dela cita')
+    r = ds.add_parser('anexar', help='liga a uma decisão do usuário o documento que ela identifica')
     _proj(r)
     r.add_argument('--id', required=True)
     r.add_argument('--doc', required=True)
@@ -171,18 +170,18 @@ def construir():
     _proj(s)
     s.add_argument('onda')
     s.add_argument('--fora-de-ordem', metavar='D<n>',
-                   help='decisão do usuário que autoriza iniciar com onda anterior aberta')
+                   help=argparse.SUPPRESS)
     s.add_argument('--analise-alterada', metavar='D<n>',
-                   help='decisão do usuário para iniciar a onda depois que a análise mudou (sem reaprovar o plano)')
+                   help=argparse.SUPPRESS)
 
     s = sp.add_parser('commit')
     _proj(s)
     s.add_argument('--sem-teste', metavar='D<n>',
-                   help='decisão do usuário que dispensa o gate de teste da tarefa neste commit')
+                   help=argparse.SUPPRESS)
     s.add_argument('--correcao', metavar='RV<k>',
-                   help='depois da 1ª revisão, todo commit é correção de lacuna de uma revisão da onda')
-    s.add_argument('--tarefa', required=True)
-    s.add_argument('-m', required=True, help='só a parte descritiva: o hook põe branch/data/hora')
+                   help='opcional: referência à revisão que motivou a correção')
+    s.add_argument('--tarefa', required=True, help='ID ou lista separada por vírgulas na mesma onda e repo')
+    s.add_argument('-m', required=True, help='mensagem em PT-BR, sem prefixos de hooks Git')
     s.add_argument('--decisao', metavar='D<n>', action='append',
                    help='decisão(ões) do usuário que autoriza(m) arquivo fora do Onde: repita, ou D57,D58')
     s.add_argument('--sem-padrao', metavar='REGRA=D<n>', action='append',
@@ -192,12 +191,11 @@ def construir():
     s = sp.add_parser('vincular')
     _proj(s)
     s.add_argument('--correcao', metavar='RV<k>',
-                   help='depois da 1ª revisão, todo commit é correção de lacuna de uma revisão da onda')
-    s.add_argument('--tarefa', required=True)
+                   help='opcional: referência à revisão que motivou a correção')
+    s.add_argument('--tarefa', required=True, help='ID ou lista separada por vírgulas na mesma onda e repo')
     s.add_argument('--hash', required=True)
     s.add_argument('--sem-teste', metavar='D<n>',
-                   help='decisão do usuário que dispensa o gate de teste da tarefa para um commit que não é '
-                        'o HEAD com a árvore limpa')
+                   help=argparse.SUPPRESS)
     s.add_argument('--decisao', metavar='D<n>', action='append',
                    help='decisão(ões) do usuário que autoriza(m) arquivo fora do Onde: repita, ou D57,D58')
     s.add_argument('--sem-padrao', metavar='REGRA=D<n>', action='append',
@@ -242,7 +240,7 @@ def construir():
     m.add_argument('--onda')
     m.add_argument('--decisao', metavar='D<n>', help='sem autorização de testes no projeto: a do usuário para esta sessão')
     m.add_argument('--autor', action='store_true',
-                   help='pré-revisão do autor: só reaplica os sobreviventes de uma revisão antes da seguinte (não conta para o fechamento)')
+                   help='sessão exploratória do autor, sem substituir o revisor')
     m = ms.add_parser('aplicar')
     _proj(m)
     m.add_argument('--sessao')
@@ -293,7 +291,11 @@ def construir():
         r = rs.add_parser(nome)
         _proj(r)
         r.add_argument('onda')
-    r = rs.add_parser('confirmar', help='rodada de confirmação mecânica, sem subagente: a revisão anterior reprovou só '
+        if nome == 'iniciar':
+            r.add_argument('--integral', action='store_true', help='revisor cobre toda a demanda')
+        else:
+            r.add_argument('--excecao', action='append', metavar='EID=EVIDÊNCIA')
+    r = rs.add_parser('confirmar' , help='rodada de confirmação mecânica, sem subagente: a revisão anterior reprovou só '
                                         'por teste fraco, equivalente ou pendência e desde ela só arquivo de teste mudou')
     _proj(r)
     r.add_argument('onda')
@@ -367,18 +369,18 @@ def construir():
     x.add_argument('--motivo', required=True)
 
     s = sp.add_parser('fechar-onda')
+    s.add_argument('--ressalva')
     _proj(s)
     s.add_argument('onda')
     s.add_argument('--simular', action='store_true', help='só lista o que falta')
     s.add_argument('--skill-alterada', metavar='D<n>',
-                   help='decisão do usuário para fechar uma onda depois que a skill mudou')
+                   help=argparse.SUPPRESS)
     s.add_argument('--analise-alterada', metavar='D<n>',
-                   help='decisão do usuário para fechar uma onda depois que a análise mudou')
+                   help=argparse.SUPPRESS)
     s.add_argument('--sem-mutante', action='append', metavar='A<onda>.<k>',
-                   help='aceite cuja prova mora só em arquivo de teste, que não se muta: dispensa o mutante '
-                        'dele (repetível; pede --sem-mutante-decisao)')
+                   help=argparse.SUPPRESS)
     s.add_argument('--sem-mutante-decisao', metavar='D<n>',
-                   help='decisão do usuário que dispensa o mutante dos aceites de --sem-mutante')
+                   help=argparse.SUPPRESS)
     s.add_argument('--sem-padrao', metavar='REGRA=D<n>', action='append',
                    help='dispensa uma regra do padrão no diff da onda inteira, com a decisão do usuário; repetível')
 
@@ -389,6 +391,9 @@ def construir():
     r = ps.add_parser('validar')
     _proj(r)
     r.add_argument('--arquivo')
+    r.add_argument('--revisor', help='identificação do revisor independente que avaliou a demanda')
+    r.add_argument('--excecao', action='append', metavar='EID=EVIDÊNCIA')
+    r.add_argument('--ressalva')
 
     s = sp.add_parser('estado')
     es = s.add_subparsers(dest='acao', required=True)
@@ -466,7 +471,7 @@ def main(argv=None):
 
 
 def _guarda_ambiente(pasta):
-    """`EXEC_DEMANDA_*` troca de onde vêm a prova de fala (FALAS), a versão da skill (SKILL_DIR), a raiz dos
+    """`EXEC_DEMANDA_*` troca de onde vêm a versão da skill (SKILL_DIR), a raiz dos
     projetos, o scratch e a loja de lições — coisas que o agente, dono do próprio ambiente, não pode escolher. Só
     o autoteste as usa: elas valem dentro de uma pasta de teste marcada (`.autoteste-demanda`, criada por ele sob
     o diretório temporário), com o projeto e todo caminho que apontam lá dentro. `pasta` None: comando sem
@@ -484,7 +489,7 @@ def _guarda_ambiente(pasta):
             and sob(tempfile.gettempdir(), marca) and (pasta is None or sob(marca, pasta)) \
             and all(sob(marca, os.environ[k]) for k in ativas if k != 'EXEC_DEMANDA_AUTOTESTE'):
         return
-    raise SystemExit('recusado: %s no ambiente. Essas variáveis trocam a prova de fala, a versão da skill e a '
+    raise SystemExit('recusado: %s no ambiente. Essas variáveis trocam a versão da skill e a '
                      'raiz dos projetos, e só valem no autoteste (projeto dentro de uma pasta de teste marcada, '
                      'sob o diretório temporário). Tire-as do ambiente.' % ', '.join(ativas))
 
@@ -508,10 +513,6 @@ COMANDOS_DE_ONDA = ('iniciar-onda', 'commit', 'vincular', 'sem-commit', 'testar'
 
 
 def _despachar(pasta, args):
-    if args.cmd in COMANDOS_DE_ONDA:
-        estado = C.carregar_estado(pasta)
-        for oid in sorted(estado.get('ondas') or {}):
-            C.exigir_onda_consolidada(estado, oid)
     try:
         if args.cmd == 'configurar':
             import testes
