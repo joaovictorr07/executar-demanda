@@ -51,12 +51,14 @@ def bloco_alteracoes(estado, p):
     partes = []
     for repo, base in sorted(_base_por_repo(estado, p).items()):
         real = estado['repos'].get(repo, {}).get('caminho')
-        if not real or not os.path.isdir(real) or not C.commit_existe(real, base):
+        b = next((eo['baseline'][repo] for eo in estado.get('ondas', {}).values()
+                  if eo.get('baseline', {}).get(repo, {}).get('head') == base), {'head': base})
+        if not real or not os.path.isdir(real) or not C.base_valida(real, b):
             partes.append('### %s — base indisponível' % repo)
             continue
         head = C.git(real, 'rev-parse', 'HEAD')
         stat = C.git(real, 'diff', '--shortstat', base) or 'sem diferença'
-        log = C.git(real, 'log', '--format=- `%h` %s', '%s..HEAD' % base)
+        log = C.git(real, 'log', '--format=- `%h` %s', C.intervalo(b))
         sujo = C.git(real, 'status', '--porcelain')
         excluir = C.excluir_de(real)
         linhas_sujo = [ln for ln in (sujo.splitlines() if sujo else [])
@@ -76,6 +78,11 @@ def bloco_validacao(estado, p, fps):
         linhas.append('| %s | %s | %s | %d/%d |' % (
             o['id'], eo.get('estado', 'não iniciada'), revs[-1]['id'] if revs else '—',
             len([m for m in validos if m['resultado'] == 'morto']), len(validos)))
+    linhas += ['', '| Revisão | Repo | Área | Etapa | Resultado registrado |', '|---|---|---|---|---|']
+    for repo, cfg in sorted(estado['repos'].items()):
+        for rv in cfg.get('revisoes_arquitetura', []):
+            linhas.append('| %s | %s | %s | %s | %s |' % (
+                rv['id'], repo, rv['area'], rv['etapa'], rv['veredito']))
     linhas += ['', '| Execução | Repo | Tipo | Resultado |', '|---|---|---|---|']
     for repo in sorted(_base_por_repo(estado, p)):
         for e in T.execucoes_frescas(estado, repo, fps.get(repo)):
@@ -318,7 +325,7 @@ def validar(pasta, args):
             if eo.get('estado') not in C.TERMINAIS:
                 rel.erro('onda ainda aberta: ' + oid)
             for repo, b in eo.get('baseline', {}).items():
-                if not b.get('head') or repo not in fps or not C.commit_existe(estado['repos'][repo]['caminho'], b['head']):
+                if not b.get('head') or repo not in fps or not C.base_valida(estado['repos'][repo]['caminho'], b):
                     rel.erro('base indisponível: ' + repo)
             for tarefa in eo.get('tarefas', {}).values():
                 repos.update(c['repo'] for c in tarefa.get('commits', []))
@@ -334,6 +341,12 @@ def validar(pasta, args):
                 rel.erro('%s: conteúdo ausente ou alterado desde o início do parecer' % repo)
         if rel.erros:
             return rel.imprimir()
+        import arquitetura
+        for repo in repos:
+            try:
+                arquitetura.fechamento(estado, p, repo, fps[repo])
+            except arquitetura.Lacuna as exc:
+                rel.erro(str(exc))
         revisor = (args.revisor or '').strip()
         ressalva = politica.validar_entrega(rel, estado, p, fps, repos, args, revisor=revisor)
         if ressalva and veredito != 'GO COM CONDIÇÕES':

@@ -6,6 +6,7 @@ import re
 import shutil
 
 import comum as C
+import arquitetura as AR
 import decisoes as DC
 import mutantes as M
 import padrao as PD
@@ -51,6 +52,7 @@ def iniciar(pasta, args):
     if o['a_verificar'] or p.a_verificar_fora:
         rel.aviso('confira os pontos em aberto antes das ações afetadas')
     repos = sorted({P.repo_de(t) for t in o['tarefas'].values()})
+    AR.iniciar(estado, p, o, rel)
     baseline = {}
     for r in repos:
         cfg = estado['repos'].get(r)
@@ -60,7 +62,8 @@ def iniciar(pasta, args):
         b = C.branch_atual(cfg['caminho'])
         if cfg.get('branch') and b != cfg['branch']:
             rel.erro('%s está em %r; a branch do projeto é %r' % (r, b, cfg['branch']))
-        baseline[r] = {'head': C.git(cfg['caminho'], 'rev-parse', 'HEAD'),
+        head = C.cabeca(cfg['caminho'])
+        baseline[r] = {'head': head or C.arvore_vazia(cfg['caminho']), 'vazia': not head,
                        'fingerprint': C.fingerprint(cfg['caminho'])}
     if rel.erros:
         return rel.imprimir()
@@ -362,6 +365,8 @@ def mudar_base(pasta, args):
     if novo == b['head'] or not C.eh_ancestral(real, novo, b['head']):
         raise SystemExit('recusado: %s não é ancestral da base atual (%s) — a base só recua'
                          % (novo[:9], b['head'][:9]))
+    p = P.Plano(C.arquivo_plano(pasta))
+    AR.conferir(estado, p, args.repo, AR.alterados(real, {'head': novo}))
     eo.setdefault('bases_anteriores', []).append({'repo': args.repo, 'head': b['head'],
                                                   'fingerprint': b.get('fingerprint'),
                                                   'decisao': args.decisao, 'em': C.agora()})
@@ -427,6 +432,10 @@ def incluir_repo(pasta, args):
     erro = DC.exigir(estado, args.decisao, para='base', alvo=args.onda)
     if erro:
         raise SystemExit('recusado: incluir baseline exige decisão do usuário — ' + erro)
+    rel = C.Relatorio()
+    AR.iniciar(estado, plano, o, rel, args.repo)
+    if rel.erros:
+        return rel.imprimir()
     agora = C.agora()
     eo.setdefault('baseline', {})[args.repo] = {'head': base, 'fingerprint': None}
     eo.setdefault('repos_incluidos', []).append({
@@ -920,6 +929,11 @@ def fechar(pasta, args):
     if any(r not in fps for r in repos):
         rel.erro('repositório ausente; confira a configuração')
         return rel.imprimir()
+    for repo in repos:
+        try:
+            AR.fechamento(estado, p, repo, fps[repo], eo)
+        except AR.Lacuna as exc:
+            rel.erro(str(exc))
     if politica.alto(o, eo):
         eo['ressalva'] = politica.validar_entrega(rel, estado, p, fps, repos, args, oid)
     else:
@@ -939,7 +953,9 @@ def fechar(pasta, args):
         base = eo['baseline'].get(repo, {}).get('head')
         if not base:
             continue
-        for h in C.git(cfg['caminho'], 'rev-list', '%s..HEAD' % base).splitlines():
+        if eo['baseline'][repo].get('vazia') and not fps[repo]['head']:
+            continue
+        for h in C.git(cfg['caminho'], 'rev-list', C.intervalo(eo['baseline'][repo])).splitlines():
             if h and h not in ligados.get(repo, set()):
                 rel.aviso('%s: commit %s desde o início da onda sem tarefa (`vincular`)' % (repo, h[:9]))
         if C.git(cfg['caminho'], 'status', '--porcelain'):
@@ -955,7 +971,7 @@ def fechar(pasta, args):
             rel.erro('%s: o caminho %s não existe — sem o repositório não há o que conferir' % (repo, real))
             continue
         base = eo['baseline'].get(repo, {}).get('head')
-        if cfg.get('padrao') and base:
+        if cfg.get('padrao') and base and fps[repo]['head']:
             # Antes do `continue` do repositório sem suíte: o padrão vale também onde não há teste.
             rel_padrao = C.Relatorio()
             desp = PD.dispensadas_da_onda(eo, pedidas_sem_padrao, repo)

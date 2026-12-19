@@ -75,6 +75,9 @@ def afrouxa(atual, novo):
         return True
     if _limite(novo.get('colunas')) > _limite(atual.get('colunas')):
         return True
+    if (set(atual.get('extensoes', [])) - set(novo.get('extensoes', []))
+            or set(novo.get('sem_colunas', [])) - set(atual.get('sem_colunas', []))):
+        return True
     ordem = {'bloquear': 2, 'avisar': 1, 'desligado': 0}
     for campo in ('comentario', 'import_sem_uso'):
         if ordem.get(novo.get(campo), 0) < ordem.get(atual.get(campo), 0):

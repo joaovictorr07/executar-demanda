@@ -319,7 +319,7 @@ class Ambiente(object):
             return json.load(fh)
 
     def plano(self, situacao='Respondido — D1', extra='', marcado=' ', trocas=()):
-        texto = PLANO.format(situacao=situacao, extra=extra, m=marcado)
+        texto = "```arquitetura\n{\"api\":{\"origem\":\"brownfield\",\"areas\":{\".\":{\"responsabilidade\":\"Calcular valores\",\"regras\":{\"R\":\"Cálculo local sem acesso à rede\"}}}}}\n```\n" + PLANO.format(situacao=situacao, extra=extra, m=marcado)
         for de, para in trocas:
             assert de in texto, de
             texto = texto.replace(de, para)
@@ -344,6 +344,7 @@ def preparar_repo(a, legado=False):
         fh.write(HOOK)
     os.chmod(os.path.join(hooks, 'prepare-commit-msg'), 0o755)
     a.git('config', 'core.hooksPath', hooks)
+    a.escrever('AGENTS.md', 'Cálculo local sem acesso à rede')
     a.escrever('runner.py', RUNNER)
     a.escrever('src/main/Calc.java', 'def desconto(valor, vip):\n    return valor\n\n\ndef grande(qtd):\n    return False\n')
     a.escrever('src/test/CalcTest.java', '# @Test\ndef test_normal():\n    assert desconto(100, False) == 100\n')
@@ -1154,6 +1155,11 @@ def _projeto_com_onda1(b, legado=False, antes=None, trocas=()):
     b.decidir('Pode rodar as classes das tarefas e os mutantes sem perguntar', 'Testes autorizados.')
     c, o = b.demanda('decisao', 'add', PROJ, '--texto', 'Testes das tarefas autorizados.', '--fonte', 'usuario',
                      '--citacao', 'Pode rodar as classes das tarefas e os mutantes sem perguntar', '--autoriza', 'testes')
+    c, o = b.demanda('revisao', 'arquitetura', PROJ, '--repo', 'api', '--etapa', 'preparacao',
+                     '--revisor', 'Teste independente', '--veredito', 'APROVADA',
+                     '--prova', 'R=AGENTS.md:1 A regra restringe o cálculo ao processo local.')
+    if c:
+        return c, o
     if antes:
         antes()
     return b.demanda('iniciar-onda', PROJ, '1')
@@ -1242,6 +1248,9 @@ def cenario_padrao(r, b):
                 len(disp) == 1 and disp[0]['regra'] == 'colunas' and disp[0]['decisao'] == d1
                 and disp[0]['arquivos'] == ['src/main/Calc.java'] and disp[0]['repo'] == 'api', str(disp))
 
+    b.demanda('revisao', 'arquitetura', PROJ, '--repo', 'api', '--etapa', 'uso',
+              '--revisor', 'Teste independente', '--veredito', 'APROVADA',
+              '--prova', 'R=src/main/Calc.java:1 O cálculo de desconto não tem acesso externo.')
     arq_eol = b.escrever('src/main/Calc.java', CALC + longa)
     # Bytes explícitos: não deixar o Windows transformar LF em CRLF nesta fixture.
     with open(arq_eol, 'wb') as fh:
@@ -1459,6 +1468,7 @@ def main():
     import unittest
     import autoteste_windows
     import test_autonomia
+    import test_arquitetura
     r = Resultado()
     escolhido = sys.argv[sys.argv.index('--cenario') + 1] if '--cenario' in sys.argv else None
     cenarios = (cenario_mutante_oraculo, cenario_padrao, cenario_grafo)
@@ -1473,7 +1483,7 @@ def main():
                 fn(r, b)
             finally:
                 shutil.rmtree(b.base, ignore_errors=True)
-    for mod in (autoteste_windows, test_autonomia):
+    for mod in (autoteste_windows, test_autonomia, test_arquitetura):
         if escolhido in (None, 'autonomia'):
             resultado = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromModule(mod))
             r.registrar(mod.__name__, resultado.wasSuccessful(), str(resultado))

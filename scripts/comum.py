@@ -535,7 +535,31 @@ def git_ok(repo, *args):
 
 
 def branch_atual(repo):
-    return git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')
+    return git(repo, 'symbolic-ref', '-q', '--short', 'HEAD', checar=False) or 'HEAD'
+
+
+def cabeca(repo):
+    head = git(repo, 'rev-parse', '--verify', '-q', 'HEAD^{commit}', checar=False)
+    if not head:
+        ref = git(repo, 'symbolic-ref', 'HEAD')
+        if not ref.startswith('refs/heads/') or git_ok(repo, 'show-ref', '--verify', ref):
+            raise ErroGit('HEAD inválido')
+        git(repo, 'status', '--porcelain')
+    return head
+
+
+def arvore_vazia(repo):
+    return git(repo, 'hash-object', '-w', '-t', 'tree', '--stdin', entrada=b'')
+
+
+def intervalo(base):
+    return 'HEAD' if base.get('vazia') else base['head'] + '..HEAD'
+
+
+def base_valida(repo, base):
+    if base.get('vazia'):
+        return base.get('head') == arvore_vazia(repo)
+    return bool(base.get('head') and commit_existe(repo, base['head']))
 
 
 def nao_rastreados(repo, ignorar=()):
@@ -643,8 +667,8 @@ def conteudo_arvore(repo, excluir=EXCLUIR_PADRAO):
 def _assinatura_v1(repo, ignorar=()):
     """A identidade antiga (HEAD + diff + não rastreados), só para comparar com evidência gravada
     com ela."""
-    head = git(repo, 'rev-parse', 'HEAD')
-    diff = git(repo, 'diff', 'HEAD', '--binary', bruto=True)
+    head = cabeca(repo)
+    diff = git(repo, 'diff', head or arvore_vazia(repo), '--binary', bruto=True)
     h = hashlib.sha1()
     for rel in nao_rastreados(repo, ignorar):
         h.update(rel.encode('utf-8', 'surrogateescape') + b'\0')

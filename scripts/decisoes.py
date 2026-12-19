@@ -11,12 +11,12 @@ RE_D = re.compile(r'\bD(\d+)\b')
 
 # Para que uma decisão nova serve (`decisao add --para`). Uma frase real do usuário, reciclada, não
 # serve de base para outro relaxamento: a decisão com `para` só vale para a finalidade (e o alvo) que ela diz.
-FINALIDADES = ('ressalva', 'sem-teste', 'sem-commit', 'sem-mutante', 'equivalente', 'fora-do-onde', 'skill-alterada',
+FINALIDADES = ('arquitetura', 'ressalva', 'sem-teste', 'sem-commit', 'sem-mutante', 'equivalente', 'fora-do-onde', 'skill-alterada',
                'analise-alterada', 'desbloquear', 'anular', 'base', 'oraculo', 'sem-padrao', 'sem-analise',
                'configurar', 'preexistentes', 'testar', 'fora-de-ordem', 'descartar-pendencia')
 # Relaxamentos que o mesmo comando grava no estado: valem uma vez só. (Equivalente e sem-mutante ficam
 # presos ao alvo, não ao uso: a conferência deles se repete no fechamento.)
-USO_UNICO = ('ressalva', 'sem-teste', 'sem-commit', 'desbloquear', 'anular', 'base')
+USO_UNICO = ('arquitetura', 'ressalva', 'sem-teste', 'sem-commit', 'desbloquear', 'anular', 'base')
 # Decisões de engenharia: com a autorização do usuário no projeto (`decisao add --autoriza engenharia`), o
 # modelo decide e registra (`decisao engenharia`), com justificativa, só nestas finalidades. Cada uma vale uma
 # vez, nunca serve de valor esperado, e o parecer as lista para o usuário rever em lote.
@@ -211,6 +211,8 @@ def add(pasta, args):
         reg['alvo'] = (getattr(args, 'alvo', None) or '').strip() or None
     elif getattr(args, 'alvo', None):
         raise SystemExit('recusado: --alvo vai com --para')
+    if reg.get('para') == 'arquitetura' and not reg.get('alvo'):
+        raise SystemExit('arquitetura exige --alvo específico')
     if reg.get('para') == 'ressalva':
         import politica
         import plano
@@ -372,13 +374,15 @@ def aprovar(pasta, args):
     import politica
     if not (args.citacao or '').strip():
         raise SystemExit('falta aprovação explícita')
+    import arquitetura
+    contrato_arq = arquitetura.contrato(_p)
     escopo = politica.escopo(_p)
     aprovacoes = estado.setdefault('aprovacoes_plano', [])
     arq_analise = C.arquivo_analise(pasta)
     selo = C.sha1_arquivo(arq_analise) if os.path.exists(arq_analise) else None
     # Mesmo plano e mesma análise (ou aprovação de antes do selo): nada a refazer. Mesmo plano com a
     # análise mudada é a reaprovação que o `iniciar-onda` pede, e sela a análise de novo.
-    if aprovacoes and aprovacoes[-1].get('hash') == h and (
+    if aprovacoes and aprovacoes[-1].get('arquitetura') == contrato_arq and aprovacoes[-1].get('hash') == h and (
             'analise_sha1' not in aprovacoes[-1] or aprovacoes[-1]['analise_sha1'] == selo):
         print('o plano já está aprovado nesta versão (%s)' % aprovacoes[-1]['id'])
         return 0
@@ -397,7 +401,8 @@ def aprovar(pasta, args):
     novas = [o for o in ondas if vigentes.get(o) != ondas[o]]
     registro = {'id': aid, 'hash': h, 'hash_comum': comum, 'hash_ondas': ondas, 'ondas_aprovadas': novas,
                 'em': C.agora(), 'citacao': ' '.join(args.citacao.split()),
-                'escopo': escopo,
+                'escopo': escopo, 'arquitetura': contrato_arq,
+                'fontes_arquitetura': arquitetura.selos_aprovados(estado, contrato_arq),
                 'copia': os.path.relpath(copia, pasta), 'analise_sha1': selo}
     if selo:
         copia_analise = os.path.join(pasta_copias, '%s-%s' % (aid, os.path.basename(arq_analise)))

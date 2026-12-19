@@ -5,6 +5,7 @@ import os
 import re
 
 import comum as C
+import arquitetura as AR
 import decisoes as DC
 import mutantes as M
 import plano as P
@@ -351,6 +352,13 @@ valor importa, teste que passaria com implementação errada — ou "nenhuma", d
 def _abrir_revisao(pasta, estado, o, eo, onda, anteriores, tipo=None, integral_apos_baseline=False, integral=False):
     """Grava o registro da revisão nova (fingerprints, hash do plano, aceites, retrato dos arquivos e os
     blobs de produção) e preserva o arquivo da anterior no histórico. Devolve (reg, arq, commits, fps, repos)."""
+    plano_atual = P.Plano(C.arquivo_plano(pasta))
+    repos = sorted(eo['baseline'])
+    fps = {r: C.fingerprint(estado['repos'][r]['caminho']) for r in repos}
+    cobertura = None
+    if not tipo or tipo == 'subagente':
+        cobertura = AR.escopos_revisao(estado, plano_atual, {
+            'onda': onda, 'integral': integral, 'fingerprints': estado['repos'] if integral else fps})
     arq = C.arquivo_revisao(pasta, onda)
     if os.path.exists(arq):
         historico = arq.replace('.md', '.%s.md' % (anteriores[-1]['id'] if anteriores else 'antiga'))
@@ -361,8 +369,6 @@ def _abrir_revisao(pasta, estado, o, eo, onda, anteriores, tipo=None, integral_a
         os.replace(arq, historico)
         print('revisão anterior preservada em %s' % os.path.basename(historico))
     rid = C.proximo_id(estado, 'RV')
-    repos = sorted(eo['baseline'])
-    fps = {r: C.fingerprint(estado['repos'][r]['caminho']) for r in repos}
     commits = []
     for r in repos:
         base = eo['baseline'][r]['head']
@@ -383,11 +389,12 @@ def _abrir_revisao(pasta, estado, o, eo, onda, anteriores, tipo=None, integral_a
             if not M._eh_teste(rel_):
                 M.guardar_blob(pasta, os.path.join(estado['repos'][r]['caminho'], rel_), sha)
     import politica
-    plano_atual = P.Plano(C.arquivo_plano(pasta))
     reg.update(escopo=politica.escopo(plano_atual), integral=integral,
                cobertura=politica.cobertura(plano_atual, None if integral else onda))
     if integral:
         reg['fingerprints'] = C.fingerprints(estado)
+    if reg['tipo'] == 'subagente':
+        reg['arquitetura'] = cobertura
     estado['revisoes'].append(reg)
     C.salvar_estado(pasta, estado)
     return reg, arq, commits, fps, repos
@@ -418,7 +425,8 @@ def iniciar(pasta, args):
     C.gravar(arq, ESQUELETO.format(
         onda=args.onda, titulo=o['titulo'], rotulo=C.rotulo(pasta), rid=rid, inicio=reg['iniciada_em'],
         commits='; '.join(commits), fps='; '.join('`%s` %s' % (r, fps[r]['assinatura']) for r in repos),
-        linhas_aceite=linhas, mutantes=C.bloco('mutantes', '_testes de mutação opcionais_')))
+        linhas_aceite=linhas, mutantes=C.bloco('mutantes', '_testes de mutação opcionais_'))
+        + AR.tabela(estado, p, reg))
     print('%s iniciada: %s' % (rid, arq))
     return 0
 
@@ -690,6 +698,11 @@ def validar(pasta, oid, estado=None, plano=None, fps=None, modo='revisao'):
                 rel.erro('%d mutação(ões) herdada(s) por herança relaxada (origens %s) e só %d reaplicada(s) nesta '
                          'revisão — a amostra de alarme pede %d: `mutante reconfirmar` na sessão desta revisão'
                          % (len(origens), ', '.join(sorted(origens)[:5]), len(reaplicados), exigidos))
+    if not auto and veredito == 'APROVADA' and reg.get('tipo') == 'subagente':
+        try:
+            rel.arquitetura = AR.validar_tabela(estado, plano, reg, texto)
+        except AR.Lacuna as exc:
+            rel.erro(str(exc))
     return rel, veredito
 
 
@@ -722,6 +735,10 @@ def cmd_validar(pasta, args):
             if not regs:
                 return None
             import politica
+            for repo, prova in getattr(rel, 'arquitetura', []):
+                historico = estado['repos'][repo].setdefault('revisoes_arquitetura', [])
+                if not any(r['id'] == prova['id'] and r['area'] == prova['area'] for r in historico):
+                    historico.append(prova)
             regs[-1]['excecoes'] = politica.excecoes_de(args)
             regs[-1]['veredito'] = veredito
             regs[-1]['validada_em'] = C.agora()

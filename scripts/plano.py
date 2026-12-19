@@ -447,6 +447,8 @@ def validar(pasta, estado=None):
         rel.erro('plano não encontrado: %s' % arq)
         return rel, None
     p = Plano(arq)
+    import arquitetura
+    arquitetura.validar_plano(estado, p, rel)
     for erro in inconsistencias(p):
         rel.erro(erro)
     for o in p.ondas:

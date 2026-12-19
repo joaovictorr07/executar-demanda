@@ -9,3 +9,5 @@ Verifique comportamento, qualidade dos testes, regressões, concorrência e limi
 Execute `revisao validar PROJ N`. Para uma falha preexistente, compare o caso, motivo e impacto antes e depois. Se não houver agravamento ou prejuízo ao aceite, o revisor pode acrescentar `--excecao "E2=comparação com a base e justificativa"`. Uma exceção exige evidência. Registre as limitações no relatório.
 
 Quando a revisão integral válida cobrir a entrega, identifique-a no parecer final. Se só existirem revisões parciais, complete a revisão da demanda conforme [Parecer](parecer.md).
+
+Confira a tabela Arquitetura por regra, fonte e caminho real. Rejeite provas genéricas e identifique violações fora dos aceites. Use a revisão por evento também em mudanças de risco baixo. Veja [Arquitetura](arquitetura.md).

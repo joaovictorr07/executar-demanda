@@ -36,6 +36,8 @@ Uso:
     demanda.py autoconferencia iniciar|validar PROJ 2
     demanda.py revisao iniciar PROJ 2 [--decisao D<n>]   (da 4ª rodada em diante)
     demanda.py revisao validar PROJ 2
+    demanda.py revisao arquitetura PROJ --repo api --etapa preparacao --revisor NOME --veredito APROVADA --prova "REGRA=AGENTS.md:4 conclusão fundamentada"
+    demanda.py testar PROJ --repo api --arquitetura NOME [--area CAMINHO]
     demanda.py fechar-onda PROJ 2 [--simular]
     demanda.py parecer iniciar|validar PROJ [--arquivo PARECER-...md]
     demanda.py estado reconciliar|painel PROJ [--json] [--html]
@@ -142,7 +144,7 @@ def construir():
                    help='para que serve (só fonte usuario): a decisão vale só para esse relaxamento, conferida de novo no uso e alguns valem uma vez. Sem ele a decisão não relaxa gate (registro e âncora de valor). '
                         'Finalidades: ressalva, sem-teste, sem-commit, sem-mutante, equivalente, fora-do-onde, '
                         'skill-alterada, analise-alterada, desbloquear, anular, base, oraculo, sem-padrao, '
-                        'sem-analise, configurar, preexistentes, testar, fora-de-ordem, '
+                        'sem-analise, configurar, arquitetura, preexistentes, testar, fora-de-ordem, '
                         'descartar-pendencia')
     r.add_argument('--alvo', metavar='ID',
                    help='com --para: a que a decisão se aplica. sem-teste/sem-commit: tarefa (T1.1); equivalente: '
@@ -207,7 +209,9 @@ def construir():
     s.add_argument('--motivo', required=True)
     s.add_argument('--decisao', required=True, metavar='D<n>')
 
-    s = sp.add_parser('testar', help='roda testes (só quando o usuário mandar) e registra')
+    s = sp.add_parser('testar', help='roda testes e verificadores autorizados')
+    s.add_argument('--arquitetura', metavar='NOME', help='verificador arquitetural do plano aprovado')
+    s.add_argument('--area', default='.')
     _proj(s)
     s.add_argument('--repo', required=True)
     s.add_argument('--classes')
@@ -287,6 +291,15 @@ def construir():
 
     s = sp.add_parser('revisao')
     rs = s.add_subparsers(dest='acao', required=True)
+    r = rs.add_parser('arquitetura', help='conferência por área, inclusive antes da primeira onda')
+    _proj(r)
+    r.add_argument('--repo', required=True)
+    r.add_argument('--area', default='.')
+    r.add_argument('--etapa', choices=['preparacao', 'uso', 'conformidade', 'integral'], required=True)
+    r.add_argument('--revisor')
+    r.add_argument('--prova', action='append', required=True, help='REGRA=arquivo:linha conclusão')
+    r.add_argument('--veredito', choices=['APROVADA', 'REPROVADA'], required=True)
+    r.add_argument('--decisao')
     for nome in ('iniciar', 'validar'):
         r = rs.add_parser(nome)
         _proj(r)
@@ -513,6 +526,8 @@ COMANDOS_DE_ONDA = ('iniciar-onda', 'commit', 'vincular', 'sem-commit', 'testar'
 
 
 def _despachar(pasta, args):
+    import arquitetura
+    arquitetura._raiz.cache_clear()
     try:
         if args.cmd == 'configurar':
             import testes
@@ -568,6 +583,10 @@ def _despachar(pasta, args):
                     'sem-commit': commit.sem_commit}[args.cmd](pasta, args)
         if args.cmd == 'testar':
             import testes
+            if args.arquitetura:
+                if args.classes or args.suite_inteira or args.build:
+                    raise SystemExit('verificação arquitetural é distinta de suíte ou build')
+                return arquitetura.executar(pasta, args)
             return testes.testar(pasta, args)
         if args.cmd == 'evidencia':
             import testes
@@ -585,6 +604,8 @@ def _despachar(pasta, args):
             return (revisao.iniciar_autoconferencia(pasta, args) if args.acao == 'iniciar'
                     else revisao.cmd_validar_autoconferencia(pasta, args))
         if args.cmd == 'revisao':
+            if args.acao == 'arquitetura':
+                return arquitetura.revisar(pasta, args)
             import revisao
             return {'iniciar': revisao.iniciar, 'validar': revisao.cmd_validar,
                     'confirmar': revisao.confirmar}[args.acao](pasta, args)
@@ -614,6 +635,8 @@ def _despachar(pasta, args):
             import estado
             return {'reconciliar': estado.reconciliar, 'painel': estado.painel,
                     'metricas': estado.metricas, 'fingerprint': estado.fingerprint}[args.acao](pasta, args)
+    except arquitetura.Lacuna as ex:
+        raise SystemExit(str(ex))
     except C.ErroGit as ex:
         raise SystemExit('git falhou: %s' % ex)
     raise SystemExit('subcomando desconhecido')

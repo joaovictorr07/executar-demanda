@@ -16,6 +16,9 @@ import plano
 import politica as G
 
 PLANO = """# Frete
+```arquitetura
+{"api":{"origem":"brownfield","areas":{".":{"responsabilidade":"Calcular valores","regras":{"R":"Cálculo local sem acesso à rede"}}}}}
+```
 ## Escopo aprovado
 - R1: Calcular frete.
 - A1.1: Frete grátis acima do limite.
@@ -166,6 +169,7 @@ class Autonomia(unittest.TestCase):
             '## Onda 2 — Outra regra\n**Risco:** alto\n**Aceite**\n- [x] A1.2\n#### T1.2' + tarefas)
         self.plano(texto)
         self.chamar('aprovar-plano', self.pasta, '--citacao', 'Aprovo')
+        self.revisar_area('preparacao', 'AGENTS.md')
         self.chamar('iniciar-onda', self.pasta, '2')
         self.assertIn('suite-api,revisao', self.chamar('fechar-onda', self.pasta, '2', falha=True))
         self.chamar('revisao', 'iniciar', self.pasta, '2', '--integral')
@@ -188,6 +192,7 @@ class Autonomia(unittest.TestCase):
         repo = self.preparar_git()
         self.plano(PLANO.replace('baixo', 'alto'))
         self.chamar('aprovar-plano', self.pasta, '--citacao', 'Sim')
+        self.revisar_area('preparacao', 'AGENTS.md')
         self.chamar('iniciar-onda', self.pasta, '1')
         self.chamar('revisao', 'iniciar', self.pasta, '1', '--integral')
         arq = Path(C.arquivo_revisao(self.pasta, '1'))
@@ -199,12 +204,18 @@ class Autonomia(unittest.TestCase):
                            '| %s | evidencia:resultado.txt | roteiro | plano: `%s` | OK |' % (chave, esperado),
                            corpo, flags=re.M)
         corpo = re.sub(r'(?ms)^<.*?>$', 'Nenhum problema observado na conferência do frete.', corpo)
+        corpo = corpo.replace('<arquivo:linha conclusão>', 'AGENTS.md:1 Calculadora local sem chamadas externas.')
         arq.write_text(corpo, encoding='utf8')
         self.chamar('revisao', 'validar', self.pasta, '1')
         e = C.carregar_estado(self.pasta)
         e['execucoes'].append(dict(self.execucao, fingerprint=C.fingerprint(str(repo)), exit=0))
         C.salvar_estado(self.pasta, e)
         self.chamar('fechar-onda', self.pasta, '1', '--simular')
+
+    def revisar_area(self, etapa, arquivo='frete.txt'):
+        self.chamar('revisao', 'arquitetura', self.pasta, '--repo', 'api', '--etapa', etapa,
+                    '--revisor', 'Teste independente', '--veredito', 'APROVADA',
+                    '--prova', 'R=' + arquivo + ':1 A responsabilidade de cálculo permanece local.')
 
     def preparar_git(self):
         repo = Path(self.pasta, 'repo')
@@ -215,6 +226,8 @@ class Autonomia(unittest.TestCase):
         for k, v in [('user.name', 'Teste'), ('user.email', 'teste@example.invalid'),
                      ('core.hooksPath', os.devnull), ('commit.gpgsign', 'false')]:
             git('config', k, v)
+        (repo / 'AGENTS.md').write_text('Cálculo local sem acesso à rede', encoding='utf8')
+        git('add', 'AGENTS.md')
         git('commit', '--allow-empty', '-m', 'Inicia exemplo')
         e = C.carregar_estado(self.pasta)
         e['repos']['api'] = {'caminho': str(repo), 'branch': 'main', 'perfil': 'generico'}
@@ -240,18 +253,21 @@ class Autonomia(unittest.TestCase):
     def test_ciclo_cli(self):
         repo = self.preparar_git()
         self.chamar('aprovar-plano', self.pasta, '--citacao', 'Aprovo')
-        self.plano(PLANO.replace('Cálculo', 'Refatoração'))
+        self.plano(PLANO.replace('— Cálculo', '— Refatoração'))
+        self.revisar_area('preparacao', 'AGENTS.md')
         self.chamar('iniciar-onda', self.pasta, '1')
         for arquivo in ('frete.txt', 'limite.txt'):
             (repo / arquivo).write_text('valor', encoding='utf8')
         subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
         self.chamar('commit', self.pasta, '--tarefa', 'T1.1,T1.2', '-m', 'Calcula o frete')
+        self.revisar_area('uso')
         (repo / 'frete.txt').write_text('ajuste', encoding='utf8')
         subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
         self.chamar('commit', self.pasta, '--tarefa', 'T1.1', '-m', 'Ajusta o cálculo')
         tarefas = C.carregar_estado(self.pasta)['ondas']['1']['tarefas']
         self.assertEqual(len(tarefas['T1.1']['commits']), 2)
         self.assertEqual(tarefas['T1.1']['commits'][0], tarefas['T1.2']['commits'][0])
+        self.revisar_area('conformidade')
         self.chamar('fechar-onda', self.pasta, '1')
         self.chamar('parecer', 'iniciar', self.pasta)
         arquivo = next(Path(self.pasta).glob('PARECER-*.md'))
@@ -262,4 +278,6 @@ class Autonomia(unittest.TestCase):
         e = C.carregar_estado(self.pasta)
         e['execucoes'].append(dict(self.execucao, fingerprint=C.fingerprint(str(repo)), exit=0))
         C.salvar_estado(self.pasta, e)
+        self.assertIn('integral', self.chamar('parecer', 'validar', self.pasta, '--revisor', 'Revisor de teste', falha=True))
+        self.revisar_area('integral')
         self.chamar('parecer', 'validar', self.pasta, '--revisor', 'Revisor de teste')

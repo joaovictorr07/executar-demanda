@@ -9,3 +9,5 @@ Use `python scripts/demanda.py` antes de cada comando abaixo. A pasta PROJ deve 
 5. Marque os critérios comprovados no plano e registre limites na consolidação. Execute `fechar-onda PROJ N`. Quando uma verificação for inviável, siga o procedimento de [ressalvas](parecer.md). O fechamento da onda não autoriza publicação.
 
 Para investigar uma lacuna sem alterar o repositório principal, consulte [Mutantes](mutantes.md). Para acompanhar progresso e commits sem vínculo, consulte [Painel](painel.md).
+
+Confirme a preparação antes de editar. Submeta o primeiro uso à revisão independente antes de replicar. Registre a conformidade e execute os validadores aplicáveis antes de fechar. Veja [Arquitetura](arquitetura.md).

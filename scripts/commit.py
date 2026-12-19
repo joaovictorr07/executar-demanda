@@ -6,6 +6,7 @@ import re
 import subprocess
 
 import comum as C
+import arquitetura as AR
 import decisoes as DC
 import padrao as PD
 import plano as P
@@ -133,6 +134,7 @@ def commit(pasta, args):
         else:
             rel.aviso('%d arquivo(s) fora do Onde de %s, autorizado(s) por %s: %s'
                       % (len(fora), args.tarefa, ', '.join(ds), ', '.join(fora)))
+    caminhos = AR.registrar(estado, p, onda, repo, onde, rel, correcao=correcao)
     conferir_marcadores(real, rel)
     padrao_usado = conferir_padrao(
         estado, cfg, getattr(args, 'sem_padrao', None), rel,
@@ -157,6 +159,7 @@ def commit(pasta, args):
         if n != 1:
             rel.aviso('o assunto final tem o prefixo %d vez(es): %r — confira o hook antes de '
                       'seguir (não corrijo com --amend: o hook reprefixaria)' % (n, assunto))
+    AR.ligar(estado, p, onda, repo, caminhos, h)
     _ligar(pasta, estado, onda, ids, {'hash': h, 'repo': repo, 'assunto': assunto, 'em': C.agora(),
                            'fora_do_onde': fora, 'decisao': ', '.join(ds) if fora else None,
                            'correcao': correcao}, padrao_usado)
@@ -174,7 +177,7 @@ def vincular(pasta, args):
         raise SystemExit('commit %s não existe em %s' % (args.hash, real))
     h = C.git(real, 'rev-parse', args.hash)
     base = onda['baseline'].get(repo, {}).get('head')
-    if base and (h == base or not C.eh_ancestral(real, base, h)):
+    if base and not onda['baseline'][repo].get('vazia') and (h == base or not C.eh_ancestral(real, base, h)):
         raise SystemExit('%s não é posterior ao início da onda (%s)' % (h[:9], base[:9]))
     for outro_tid, r in onda.get('tarefas', {}).items():
         if outro_tid in ids and any(c['hash'] == h for c in r.get('commits', [])):
@@ -187,6 +190,7 @@ def vincular(pasta, args):
         if not C.git_ok(real, 'rev-parse', '--verify', '-q', ref) or not (
                 h == C.git(real, 'rev-parse', ref) or C.eh_ancestral(real, h, ref)):
             rel.erro('%s não está na branch do projeto (%s)' % (h[:9], cfg['branch']))
+    caminhos = AR.registrar(estado, p, onda, repo, onde, rel, h=h, correcao=args.correcao)
     msg = C.git(real, 'log', '-1', '--format=%B', h)
     if re.search(r'co-authored-by', msg, re.IGNORECASE):
         rel.erro('Co-Authored-By não entra em commit nenhum')
@@ -209,6 +213,7 @@ def vincular(pasta, args):
         if erro_d:
             raise SystemExit('recusado: %s traz arquivo(s) fora do Onde de %s (%s) — ampliar escopo é '
                              'do usuário: `--decisao D<n>` (%s)' % (h[:9], args.tarefa, ', '.join(fora), erro_d))
+    AR.ligar(estado, p, onda, repo, caminhos, h)
     _ligar(pasta, estado, onda, ids, {'hash': h, 'repo': repo, 'assunto': C.git(real, 'log', '-1', '--format=%s', h),
                            'em': C.agora(), 'vinculado': True, 'fora_do_onde': fora,
                            'decisao': ', '.join(ds) if fora else None, 'correcao': correcao}, padrao_usado)
@@ -219,6 +224,10 @@ def vincular(pasta, args):
 def sem_commit(pasta, args):
     estado = C.carregar_estado(pasta)
     p, t, onda, repo, cfg = _tarefa_e_repo(pasta, estado, args.tarefa)
+    rel = C.Relatorio()
+    AR.registrar(estado, p, onda, repo, P.onde_de(t), rel, sem=True)
+    if rel.erros:
+        return rel.imprimir()
     if len((args.motivo or '').strip()) < 20:
         raise SystemExit('motivo curto demais: diga por que a tarefa fecha sem commit')
     erro_d = DC.exigir(estado, args.decisao, para='sem-commit', alvo=args.tarefa)

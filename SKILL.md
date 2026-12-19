@@ -9,6 +9,12 @@ Use a pasta, os repositórios e as branches indicados pelo usuário. Não infira
 
 Localize a raiz que contém `scripts/demanda.py` (na distribuição aninhada, suba dois níveis). Execute `python scripts/demanda.py --help` a partir dessa raiz. Nos exemplos, PROJ representa o caminho absoluto da demanda. O script mantém `.execucao.json` e os blocos gerados. Não os edite manualmente.
 
+## Governança arquitetural
+
+Siga [Arquitetura](referencias/arquitetura.md) no planejamento e na retomada. Declare a origem, as áreas, referências, regras e verificadores de cada repositório no plano. Em greenfield, prepare `AGENTS.md` na raiz. Em brownfield, confira as referências equivalentes. Leia as instruções aplicáveis da raiz a cada destino antes de editar. Sem cobertura suficiente, limite o trabalho afetado ao bootstrap autorizado. Inclua decisões estruturantes na aprovação inicial.
+
+Exija revisão independente na preparação, no primeiro uso antes de replicar, em mudanças estruturais, lacunas e na entrega integral. Combine com a revisão por risco quando possível. Em todas as ondas, valide arquitetura separadamente de estilo e comportamento. Use as ferramentas do projeto e registre a conformidade. Nunca reduza a cobertura para passar no gate.
+
 ## Ao iniciar ou retomar
 
 - Se já houver estado, execute `estado reconciliar PROJ`. Confira Git, plano, análise, decisões, aprovações e pendências. Preserve alterações alheias. Continue o trabalho comprovadamente autorizado, inclusive quando faltar informação sobre outra parte. Consulte apenas lacunas relevantes. Veja [Retomada](referencias/retomar.md).

@@ -2,6 +2,8 @@
 
 Skill para planejar, implementar e retomar demandas de software. O agente organiza o trabalho dentro do escopo aprovado. A suíte completa e a revisão independente são obrigatórias nas mudanças de alto risco e no encerramento.
 
+A [governança arquitetural](referencias/arquitetura.md) exige preparação antes de funcionalidades, conferência por área em cada onda e revisão independente por evento. Para retomar um plano anterior sem contrato arquitetural, preserve o estado e incorpore as decisões faltantes antes de prosseguir.
+
 ## Uso
 
 Disponibilize a pasta inteira da skill no ambiente de agentes. Use Python 3, Git e os comandos de teste dos projetos. A partir da raiz, execute `python scripts/demanda.py --help`. Veja o [fluxo da skill](SKILL.md) e o [exemplo de plano](referencias/planejar.md).

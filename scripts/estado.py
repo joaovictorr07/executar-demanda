@@ -39,7 +39,7 @@ def _repo_fatos(estado, repo, cfg):
     ultima = [e for e in estado['execucoes'] if e['repo'] == repo and e['tipo'] == 'teste' and not e.get('anulada')]
     return {
         'repo': repo, 'caminho': real, 'branch': C.branch_atual(real), 'branch_projeto': cfg.get('branch'),
-        'head': C.git(real, 'rev-parse', '--short=9', 'HEAD'), 'upstream': up or None,
+        'head': C.cabeca(real)[:9] or 'sem commit', 'upstream': up or None,
         'atras': atras, 'frente': frente,
         'nao_commitados': len([l for l in C.git(real, 'status', '--porcelain').splitlines() if l]),
         'fingerprint': fp['assinatura'],
@@ -94,10 +94,12 @@ def reconciliar(pasta, args):
         ligados = {c['hash'] for r in eo.get('tarefas', {}).values() for c in r.get('commits', [])}
         for repo, b in eo.get('baseline', {}).items():
             real = estado['repos'].get(repo, {}).get('caminho')
-            if not real or not b.get('head') or not os.path.isdir(real) or not C.commit_existe(real, b['head']):
+            if not real or not b.get('head') or not os.path.isdir(real) or not C.base_valida(real, b):
                 rel.aviso('base ausente para %s; esclareça somente os vínculos afetados' % repo)
                 continue
-            for h in C.git(real, 'rev-list', '%s..HEAD' % b['head']).splitlines():
+            if b.get('vazia') and not C.cabeca(real):
+                continue
+            for h in C.git(real, 'rev-list', C.intervalo(b)).splitlines():
                 if h not in ligados:
                     rel.aviso('%s: commit %s na onda %s sem tarefa — `vincular`' % (repo, h[:9], ativa))
         p = P.Plano(C.arquivo_plano(pasta))
@@ -117,6 +119,14 @@ def reconciliar(pasta, args):
                      % (ativa, len(feitas), len(o['ordem_tarefas']), ', '.join(pendentes[:5]) or 'nenhuma'))
     else:
         rel.nota('nenhuma onda em execução')
+    import arquitetura
+    if os.path.isfile(C.arquivo_plano(pasta)):
+        atual = P.Plano(C.arquivo_plano(pasta))
+        for f in fatos:
+            if 'erro' not in f:
+                f['pendencia_arquitetura'] = arquitetura.diagnostico(estado, atual, f['repo'])
+                if f['pendencia_arquitetura']:
+                    rel.aviso(f['pendencia_arquitetura'])
     md = C.arquivo_estado_md(pasta)
     if os.path.exists(md):
         texto = C.ler(md)
