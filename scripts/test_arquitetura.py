@@ -325,3 +325,66 @@ class Arquitetura(unittest.TestCase):
                     self.cli('testar', self.p, '--repo', 'api', '--arquitetura', 'limites', erro=True)
                 e = C.carregar_estado(self.p)
                 self.assertFalse(e['execucoes'][-1]['ok'])
+
+    def test_reconciliar_onda_anterior_a_governanca(self):
+        base = self.repo()
+        def gravar(arquivo, texto):
+            (base / arquivo).write_text(texto, encoding='utf8')
+            self.git('api', 'add', '-A')
+            self.git('api', 'commit', '-m', 'Atualiza ' + arquivo)
+            return self.git('api', 'rev-parse', 'HEAD')
+
+        gravar('AGENTS.md', 'Apenas chamadas públicas.')
+        inicial = C.fingerprint(str(base))
+        primeiro = gravar('recibo', 'interface pública')
+        segundo = gravar('AGENTS.md', 'Apenas chamadas públicas. Inspecionar fronteiras.')
+        corte = gravar('AGENTS.md', 'Apenas chamadas públicas. Revisar fronteiras e carga.')
+        self.cfg['api']['areas']['.']['eventos'] = ['recibo']
+        self.plano([('api', 'recibo, AGENTS.md')], 11)
+        self.aprovar()
+        e = C.carregar_estado(self.p)
+        e['aprovacoes_plano'].insert(0, dict(id='AP0', hash_ondas={'11': 'legado'}))
+        e['ondas']['11'] = dict(estado='em_execucao', consolidada=True, tarefas={},
+                                baseline={'api': dict(head=inicial['head'], fingerprint=inicial)})
+        C.salvar_estado(self.p, e)
+        self.revisar()
+        posterior = gravar('recibo', 'interface pública atual')
+        self.cli('vincular', self.p, '--tarefa', 'T11.1', '--hash', primeiro, erro=True)
+        simular = ('vincular', self.p, '--tarefa', 'T11.1', '--historico')
+        def obter():
+            manifesto, selo = self.cli(*simular).rsplit('Lote: ', 1)
+            return json.loads(manifesto), selo.strip()
+        lote, selo = obter()
+        self.assertEqual(list(lote['commits']), [primeiro, segundo, corte])
+        self.assertNotIn(posterior, lote['commits'])
+        self.assertEqual(C.carregar_estado(self.p)['ondas']['11']['tarefas'], {})
+        args = ['revisao', 'arquitetura', self.p, '--repo', 'api', '--tarefa', 'T11.1',
+                '--etapa', 'historico', '--lote', selo, '--revisor', 'Revisora externa',
+                '--prova', 'limite=recibo:1 O recibo chama a interface pública.', '--veredito']
+        difs = [x for i, k in enumerate(lote['versoes']) for x in
+                ('--diferenca', k + '=A versão %d exigia chamada pública, preservada no recibo.' % i)]
+        self.cli(*args, 'APROVADA', *difs[:-2], erro=True)
+        self.cli(*args, 'REPROVADA', *difs)
+        self.assertEqual(C.carregar_estado(self.p)['ondas']['11']['tarefas'], {})
+        self.cli(*args, 'APROVADA', *difs)
+        e = C.carregar_estado(self.p)
+        eo = e['ondas']['11']
+        self.assertEqual(A.commits_da_onda(e, '11', 'api'), [primeiro, segundo, corte])
+        import historico
+        historico.conferir_vinculos(e, eo, 'api')
+        e['repos']['api']['revisoes_arquitetura'][-1]['diferencas'].clear()
+        with self.assertRaises(A.Lacuna):
+            historico.conferir_vinculos(e, eo, 'api')
+        self.cli(*simular, erro=True)
+        self.assertIn('sem vínculo', self.cli('fechar-onda', self.p, '11', '--simular', erro=True))
+
+    def test_onda_nativa_nao_aceita_reconciliacao(self):
+        base = self.repo()
+        (base / 'AGENTS.md').write_text('Usar interface pública.')
+        self.git('api', 'add', '-A')
+        self.git('api', 'commit', '-m', 'Prepara instruções')
+        self.plano([('api', 'recibo')])
+        self.aprovar()
+        self.revisar()
+        self.cli('iniciar-onda', self.p, '1')
+        self.assertIn('onda legada', self.cli('vincular', self.p, '--tarefa', 'T1.1', '--historico', erro=True))

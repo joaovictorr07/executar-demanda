@@ -322,9 +322,12 @@ def uso_valido(e, foto, evento=None):
     for r in reversed(historico(e, foto['repo'], foto['area'])):
         if r == prep:
             break
+        # Um parecer retroativo nunca substitui a revisão de um evento posterior ao lote.
+        if r['etapa'] == 'historico' and evento and evento not in r['lote']['commits']:
+            continue
         if r.get('veredito') == 'REPROVADA':
             return False
-        if r.get('implementacao') and r['etapa'] in ('uso', 'integral') and r['selo'] == selo(foto):
+        if r.get('implementacao') and r['etapa'] in ('uso', 'integral', 'historico') and r['selo'] == selo(foto):
             return r['veredito'] == 'APROVADA' and (not evento or evento in r['commits'])
     return False
 
@@ -370,6 +373,8 @@ def fechamento(e, p, repo, fp, eo=None):
         exigir(areas, 'onda sem área verificável')
         ligados = {c['hash'] for t in eo.get('tarefas', {}).values()
                    for c in t.get('commits', []) if c['repo'] == repo}
+        import historico as H
+        H.conferir_vinculos(e, eo, repo)
         sem_vinculo = set(C.git(str(base), 'rev-list', C.intervalo(b)).splitlines()) - ligados
         exigir(not sem_vinculo, 'há commits sem vínculo em ' + repo)
         exigir(all(C.eh_ancestral(str(base), h, fp['head']) for h in ligados),
@@ -395,7 +400,7 @@ def fechamento(e, p, repo, fp, eo=None):
             estrutural = any(C.casa_padrao(x, foto['contrato'].get('eventos', [])) for x in funcionais)
             exigir(uso_valido(e, foto, evento), 'falta revisão independente de primeiro uso: ' + nome)
             if estrutural or not C.mesmo_fp(atual['fingerprint'], fp):
-                exigir(atual['etapa'] in (('uso', 'integral') if estrutural else ('uso', 'integral', 'conformidade'))
+                exigir(atual['etapa'] in (('uso', 'integral', 'historico') if estrutural else ('uso', 'integral', 'historico', 'conformidade'))
                        and C.mesmo_fp(atual['fingerprint'], fp), 'falta conferência atual: ' + nome)
 
 

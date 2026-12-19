@@ -171,6 +171,9 @@ def commit(pasta, args):
 def vincular(pasta, args):
     """Commit feito fora do `demanda.py commit` (à mão, pela IDE) ligado à sua tarefa."""
     estado = C.carregar_estado(pasta)
+    if getattr(args, 'historico', False):
+        import historico
+        return historico.simular(pasta, args, estado)
     ids, onde, (p, t, onda, repo, cfg) = _grupo(pasta, estado, args.tarefa)
     real = cfg['caminho']
     if not C.commit_existe(real, args.hash):
@@ -191,23 +194,11 @@ def vincular(pasta, args):
                 h == C.git(real, 'rev-parse', ref) or C.eh_ancestral(real, h, ref)):
             rel.erro('%s não está na branch do projeto (%s)' % (h[:9], cfg['branch']))
     caminhos = AR.registrar(estado, p, onda, repo, onde, rel, h=h, correcao=args.correcao)
-    msg = C.git(real, 'log', '-1', '--format=%B', h)
-    if re.search(r'co-authored-by', msg, re.IGNORECASE):
-        rel.erro('Co-Authored-By não entra em commit nenhum')
-    assunto_h = msg.strip().splitlines()[0] if msg.strip() else ''
-    if C.git(real, 'config', 'core.hooksPath', checar=False) and len(RE_PREFIXO.findall(assunto_h)) > 1:
-        rel.erro('o assunto tem o prefixo de branch/data %d vezes: %r'
-                 % (len(RE_PREFIXO.findall(assunto_h)), assunto_h))
-    conferir_marcadores(real, rel, C.git(real, 'show', '-U0', '--no-color', '--format=', h))
-    padrao_usado = conferir_padrao(
-        estado, cfg, getattr(args, 'sem_padrao', None), rel,
-        lambda pad, desp: PD.do_commit(real, h, pad, desp, rel, cfg.get('ignorar_no_codigo', ())), 'vinculo', h)
+    padrao_usado = conferir_externo(estado, cfg, h, rel, getattr(args, 'sem_padrao', None))
     correcao = getattr(args, 'correcao', None)
     if rel.erros:
         return rel.imprimir()
-    # o commit feito fora do script passa pela mesma regra de escopo que o `commit`
-    arquivos = [f for f in C.git(real, 'show', '--name-only', '--format=', h).splitlines() if f]
-    fora = [f for f in arquivos if not C.casa_padrao(f, onde)]
+    fora = [f for f in caminhos if not C.casa_padrao(f, onde)]
     if fora:
         ds, erro_d = fora_do_onde(estado, args.decisao, fora, onde)
         if erro_d:
@@ -219,6 +210,21 @@ def vincular(pasta, args):
                            'decisao': ', '.join(ds) if fora else None, 'correcao': correcao}, padrao_usado)
     print('%s ligado a %s' % (h[:9], args.tarefa))
     return 0
+
+
+def conferir_externo(estado, cfg, h, rel, dispensas):
+    real = cfg['caminho']
+    msg = C.git(real, 'log', '-1', '--format=%B', h)
+    if re.search(r'co-authored-by', msg, re.IGNORECASE):
+        rel.erro('Co-Authored-By não entra em commit nenhum')
+    assunto_h = msg.strip().splitlines()[0] if msg.strip() else ''
+    if C.git(real, 'config', 'core.hooksPath', checar=False) and len(RE_PREFIXO.findall(assunto_h)) > 1:
+        rel.erro('o assunto tem o prefixo de branch/data %d vezes: %r'
+                 % (len(RE_PREFIXO.findall(assunto_h)), assunto_h))
+    conferir_marcadores(real, rel, C.git(real, 'show', '-U0', '--no-color', '--format=', h))
+    return conferir_padrao(
+        estado, cfg, dispensas, rel,
+        lambda pad, desp: PD.do_commit(real, h, pad, desp, rel, cfg.get('ignorar_no_codigo', ())), 'vinculo', h)
 
 
 def sem_commit(pasta, args):

@@ -21,6 +21,8 @@ Uso:
     demanda.py iniciar-onda PROJ 2 [--fora-de-ordem D<n>]
     demanda.py commit PROJ --tarefa T2.1 -m "Análise Rentabilidade: ..." [--decisao D<n>]
     demanda.py vincular PROJ --tarefa T2.1 --hash abc123 [--decisao D<n>]
+    demanda.py vincular PROJ --tarefa T11.2 --historico   (simula sem gravar)
+    demanda.py revisao arquitetura PROJ --repo api --etapa historico --tarefa T11.2 --lote SELO --diferenca "VERSAO=impacto" --prova "REGRA=arquivo:linha conclusão" --revisor NOME --veredito APROVADA
     demanda.py sem-commit PROJ --tarefa T2.4 --motivo "..." --decisao D<n>
     demanda.py testar PROJ --repo api --classes 'FooServiceTest,Bar*Test' | --build | --suite-inteira [--intencao vermelho-esperado|verde|regressao]
                        [--preexistentes D<n>] [--decisao D<n>]
@@ -195,7 +197,10 @@ def construir():
     s.add_argument('--correcao', metavar='RV<k>',
                    help='opcional: referência à revisão que motivou a correção')
     s.add_argument('--tarefa', required=True, help='ID ou lista separada por vírgulas na mesma onda e repo')
-    s.add_argument('--hash', required=True)
+    origem = s.add_mutually_exclusive_group(required=True)
+    origem.add_argument('--hash')
+    origem.add_argument('--historico', action='store_true',
+                        help='simula o lote anterior à primeira preparação em onda legada')
     s.add_argument('--sem-teste', metavar='D<n>',
                    help=argparse.SUPPRESS)
     s.add_argument('--decisao', metavar='D<n>', action='append',
@@ -295,7 +300,10 @@ def construir():
     _proj(r)
     r.add_argument('--repo', required=True)
     r.add_argument('--area', default='.')
-    r.add_argument('--etapa', choices=['preparacao', 'uso', 'conformidade', 'integral'], required=True)
+    r.add_argument('--etapa', choices=['preparacao', 'uso', 'conformidade', 'integral', 'historico'], required=True)
+    r.add_argument('--tarefa', help='tarefa do lote histórico')
+    r.add_argument('--lote', help='selo emitido por vincular --historico')
+    r.add_argument('--diferenca', action='append', help='VERSAO=avaliação da diferença e do impacto')
     r.add_argument('--revisor')
     r.add_argument('--prova', action='append', required=True, help='REGRA=arquivo:linha conclusão')
     r.add_argument('--veredito', choices=['APROVADA', 'REPROVADA'], required=True)
@@ -605,6 +613,11 @@ def _despachar(pasta, args):
                     else revisao.cmd_validar_autoconferencia(pasta, args))
         if args.cmd == 'revisao':
             if args.acao == 'arquitetura':
+                if args.etapa == 'historico':
+                    import historico
+                    return historico.revisar(pasta, args)
+                if args.tarefa or args.lote or args.diferenca:
+                    raise SystemExit('--tarefa, --lote e --diferenca exigem --etapa historico')
                 return arquitetura.revisar(pasta, args)
             import revisao
             return {'iniciar': revisao.iniciar, 'validar': revisao.cmd_validar,
